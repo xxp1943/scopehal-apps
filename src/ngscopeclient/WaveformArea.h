@@ -656,6 +656,10 @@ protected:
 	void ZoomYAxis(size_t inputIdx, float delta, bool all, float mouseY);
 	void PanYAxis(size_t inputIdx, float dy, bool all);
 
+	///@brief Places the Y1 and Y2+delta readout blocks, avoiding overlaps
+	void LayoutYCursorReadouts(
+		float y1, float y2, bool dual, float ytop, float ybot, float& top1, float& top2);
+
 	///@brief Make one trace (or all) follow the instrument's vertical settings again
 	void ResetYAxisView(size_t inputIdx, bool all);
 
