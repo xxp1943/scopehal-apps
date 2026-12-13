@@ -398,6 +398,15 @@ public:
 
 	std::string m_colorRamp;
 
+	///@brief View-only vertical range (full scale) for this trace
+	float m_viewRange = 0;
+
+	///@brief View-only extra vertical offset (pan) for this trace
+	float m_viewPan = 0;
+
+	///@brief True while the view range/pan follows the instrument
+	bool m_viewFollowing = true;
+
 protected:
 
 	///@brief Parent session object
@@ -545,7 +554,12 @@ protected:
 	void ChannelButton(std::shared_ptr<DisplayedChannel> chan, size_t index);
 	void RenderBackgroundGradient(ImVec2 start, ImVec2 size);
 	void RenderGrid(ImVec2 start, ImVec2 size, std::map<float, float>& gridmap, float& vbot, float& vtop);
-	void RenderYAxis(ImVec2 size, std::map<float, float>& gridmap, float vbot, float vtop);
+	void RenderYAxis(
+		ImVec2 size,
+		std::map<float, float>& gridmap,
+		size_t inputIdx,
+		bool firstColumn);
+	void RenderYAxisCursorReadouts(ImVec2 origin, ImVec2 size, size_t inputIdx);
 	void RenderTriggerLevelArrows(ImVec2 start, ImVec2 size);
 	void RenderBERLevelArrows(ImVec2 start, ImVec2 size);
 	void RenderCursors(ImVec2 start, ImVec2 size);
@@ -621,6 +635,30 @@ protected:
 	float YAxisUnitsToPixels(float volt);
 	float YAxisUnitsToYPosition(float volt);
 	float YPositionToYAxisUnits(float y);
+
+	///@brief True if the given input is an analog or density plot with a vertical axis
+	bool IsAnalogInput(size_t inputIdx);
+
+	///@brief Index of the input trace that defines the grid (first analog/density input)
+	int GetGridInputIndex();
+
+	///@brief Pixels per volt used to draw an input trace
+	float GetInputScale(size_t inputIdx);
+
+	///@brief Vertical offset (volts) used to draw an input trace
+	float GetInputOffset(size_t inputIdx);
+
+	///@brief Per-input versions of the Y axis conversions
+	float YAxisUnitsToYPositionFor(size_t inputIdx, float volt);
+	float YPositionToYAxisUnitsFor(size_t inputIdx, float y);
+
+	///@brief Zoom/pan the view of one trace, or all traces (Ctrl)
+	void ZoomYAxis(size_t inputIdx, float delta, bool all, float mouseY);
+	void PanYAxis(size_t inputIdx, float dy, bool all);
+
+	///@brief Make one trace (or all) follow the instrument's vertical settings again
+	void ResetYAxisView(size_t inputIdx, bool all);
+
 	float PickStepSize(float volts_per_half_span, int min_steps = 2, int max_steps = 5);
 
 public:
@@ -651,14 +689,23 @@ protected:
 	///@brief Cached Y axis offset
 	float m_yAxisOffset;
 
-	///@brief Vertical view range (full scale) used for rendering
+	///@brief Vertical view range (full scale) of the grid trace
 	float m_viewRange;
 
-	///@brief Extra vertical offset (pan) applied on top of each stream's instrument offset
+	///@brief Extra vertical offset (pan) of the grid trace
 	float m_viewPan;
 
-	///@brief True while the vertical view follows the instrument's range and offset
-	bool m_viewFollowing;
+	///@brief True when the "vertical zoom changes view only" preference is enabled
+	bool m_viewMode;
+
+	///@brief Input index of the trace that defines the grid, or -1 if none
+	int m_gridInput;
+
+	///@brief Input index of the Y axis being dragged, or -1
+	int m_dragYAxisIndex;
+
+	///@brief True if the drag on m_dragYAxisIndex applies to every trace (Ctrl held)
+	bool m_dragYAxisAll;
 
 	///@brief Cached midpoint of the plot
 	float m_ymid;

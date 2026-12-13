@@ -363,7 +363,10 @@ WaveformArea::WaveformArea(StreamDescriptor stream, shared_ptr<WaveformGroup> gr
 	, m_yAxisOffset(0)
 	, m_viewRange(0)
 	, m_viewPan(0)
-	, m_viewFollowing(true)
+	, m_viewMode(false)
+	, m_gridInput(-1)
+	, m_dragYAxisIndex(-1)
+	, m_dragYAxisAll(false)
 	, m_ymid(0)
 	, m_pixelsPerYAxisUnit(1)
 	, m_yAxisUnit(stream.GetYAxisUnits())
@@ -713,6 +716,174 @@ float WaveformArea::YPositionToYAxisUnits(float y)
 	return PixelsToYAxisUnits(-1 * (y - m_ymid) ) - m_yAxisOffset;
 }
 
+/**
+	@brief True if the given input is an analog trace with a vertical axis
+ */
+bool WaveformArea::IsAnalogInput(size_t inputIdx)
+{
+	if(inputIdx >= m_inputs.size())
+		return false;
+	return m_inputs[inputIdx]->m_sourceStream.GetType() == Stream::STREAM_TYPE_ANALOG;
+}
+
+/**
+	@brief Index of the input trace that defines the grid
+ */
+int WaveformArea::GetGridInputIndex()
+{
+	for(size_t i=0; i<m_inputs.size(); i++)
+	{
+		if(IsAnalogInput(i))
+			return (int)i;
+	}
+	return -1;
+}
+
+/**
+	@brief Pixels per volt used to draw an input trace
+ */
+float WaveformArea::GetInputScale(size_t inputIdx)
+{
+	if(m_viewMode && IsAnalogInput(inputIdx))
+	{
+		auto c = GetDisplayedChannel(inputIdx);
+		float range = c ? c->m_viewRange : 0;
+		if(range > 0)
+			return m_height / range;
+	}
+	return m_pixelsPerYAxisUnit;
+}
+
+/**
+	@brief Vertical offset (volts) used to draw an input trace
+ */
+float WaveformArea::GetInputOffset(size_t inputIdx)
+{
+	if(!m_viewMode || !IsAnalogInput(inputIdx))
+		return m_yAxisOffset;
+
+	auto c = GetDisplayedChannel(inputIdx);
+	if(!c)
+		return m_yAxisOffset;
+	return c->m_sourceStream.GetOffset() + c->m_viewPan;
+}
+
+float WaveformArea::YAxisUnitsToYPositionFor(size_t inputIdx, float volt)
+{
+	return m_ymid - (volt + GetInputOffset(inputIdx)) * GetInputScale(inputIdx);
+}
+
+float WaveformArea::YPositionToYAxisUnitsFor(size_t inputIdx, float y)
+{
+	float scale = GetInputScale(inputIdx);
+	if(scale <= 0)
+		return 0;
+	return ((m_ymid - y) / scale) - GetInputOffset(inputIdx);
+}
+
+/**
+	@brief Zooms the vertical view of one trace, or of every trace when all is set
+
+	The voltage under mouseY is kept fixed, so the zoom is anchored to the cursor.
+ */
+void WaveformArea::ZoomYAxis(size_t inputIdx, float delta, bool all, float mouseY)
+{
+	if(!m_viewMode)
+		return;
+
+	float factor = pow(0.9f, delta);
+	auto apply = [&](size_t idx)
+	{
+		if(!IsAnalogInput(idx))
+			return;
+
+		auto c = GetDisplayedChannel(idx);
+		if(!c)
+			return;
+
+		float oldRange = (c->m_viewRange > 0) ? c->m_viewRange : c->m_sourceStream.GetVoltageRange();
+		float newRange = oldRange * factor;
+		if(newRange < 1e-12f)
+			newRange = 1e-12f;
+
+		float oldScale = m_height / oldRange;
+		float newScale = m_height / newRange;
+		if( (oldScale > 0) && (newScale > 0) )
+			c->m_viewPan += (m_ymid - mouseY) * (1.0f / newScale - 1.0f / oldScale);
+
+		c->m_viewRange = newRange;
+		c->m_viewFollowing = false;
+	};
+
+	if(all)
+	{
+		for(size_t i=0; i<m_inputs.size(); i++)
+			apply(i);
+	}
+	else
+		apply(inputIdx);
+
+	ClearPersistence();
+	m_parent->SetNeedRender();
+}
+
+/**
+	@brief Pans the vertical view of one trace, or of every trace when all is set
+ */
+void WaveformArea::PanYAxis(size_t inputIdx, float dy, bool all)
+{
+	if(!m_viewMode || (dy == 0))
+		return;
+
+	auto apply = [&](size_t idx)
+	{
+		if(!IsAnalogInput(idx))
+			return;
+		float scale = GetInputScale(idx);
+		if(scale <= 0)
+			return;
+
+		auto c = GetDisplayedChannel(idx);
+		if(!c)
+			return;
+		c->m_viewPan -= dy / scale;
+		c->m_viewFollowing = false;
+	};
+
+	if(all)
+	{
+		for(size_t i=0; i<m_inputs.size(); i++)
+			apply(i);
+	}
+	else
+		apply(inputIdx);
+}
+
+/**
+	@brief Makes one trace, or every trace, follow the instrument's vertical settings again
+ */
+void WaveformArea::ResetYAxisView(size_t inputIdx, bool all)
+{
+	if(all)
+	{
+		for(size_t i=0; i<m_inputs.size(); i++)
+		{
+			auto c = GetDisplayedChannel(i);
+			if(c)
+				c->m_viewFollowing = true;
+		}
+	}
+	else if(inputIdx < m_inputs.size())
+	{
+		auto c = GetDisplayedChannel(inputIdx);
+		if(c)
+			c->m_viewFollowing = true;
+	}
+
+	ClearPersistence();
+	m_parent->SetNeedRender();
+}
+
 float WaveformArea::PickStepSize(float volts_per_half_span, int min_steps, int max_steps)
 {
 	static const float steps[3] = {1, 2, 5};
@@ -766,6 +937,8 @@ StreamDescriptor WaveformArea::GetChannelBeingDragged()
 bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 {
 	m_cursorPlacedThisFrame = false;
+	m_viewMode = m_parent->GetSession().GetPreferences().GetBool(
+		"Appearance.Graphs.vertical_zoom_view_only");
 
 	if(m_dragState != DRAG_STATE_NONE)
 		OnDragUpdate();
@@ -811,6 +984,25 @@ bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 	float yAxisWidth = m_group->GetYAxisWidth();
 	float yAxisWidthSpaced = yAxisWidth + spacing;
 
+	//Which traces get their own Y axis column? In view mode every analog trace does.
+	vector<size_t> axisInputs;
+	if(m_viewMode)
+	{
+		for(size_t i=0; i<m_inputs.size(); i++)
+		{
+			if(IsAnalogInput(i))
+				axisInputs.push_back(i);
+		}
+	}
+	if(axisInputs.empty())
+	{
+		int g = GetGridInputIndex();
+		if(g >= 0)
+			axisInputs.push_back((size_t)g);
+	}
+	size_t nAxes = axisInputs.empty() ? 1 : axisInputs.size();
+	float yAxisTotalWidth = yAxisWidthSpaced * nAxes;
+
 	//Settings calculated by RenderGrid() then reused in RenderYAxis()
 	map<float, float> gridmap;
 	float vbot = 0.0f;
@@ -824,7 +1016,7 @@ bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 
 		//Allocate room for the Y axis ourselves since it's no longer a child window of its own in imgui
 		auto csize = ImGui::GetContentRegionAvail();
-		csize.x -= yAxisWidthSpaced;
+		csize.x -= yAxisTotalWidth;
 
 		m_width = csize.x;
 
@@ -879,17 +1071,36 @@ bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 
 		ImGui::EndGroup();
 
-		//Draw the vertical scale on the right side of the plot
-		ImGui::SetCursorScreenPos(ImVec2(startCursor.x + csize.x, startCursor.y));
-		RenderYAxis(
-			ImVec2(yAxisWidth, unspacedHeightPerArea),
-			gridmap,
-			vbot,
-			vtop);
+		//Draw the vertical scales (one column per analog trace in view mode)
+		for(size_t a=0; a<nAxes; a++)
+		{
+			size_t inputIdx = axisInputs.empty() ? 0 : axisInputs[a];
+			ImGui::SetCursorScreenPos(
+				ImVec2(startCursor.x + csize.x + a*yAxisWidthSpaced, startCursor.y));
+			RenderYAxis(
+				ImVec2(yAxisWidth, unspacedHeightPerArea),
+				gridmap,
+				inputIdx,
+				a == 0);
+		}
 
 		//Render Y axis cursors over everything, including the Y axis
 		ImGui::SetCursorScreenPos(startCursor);
-		RenderYAxisCursors(pos, csize, yAxisWidth);
+		RenderYAxisCursors(pos, csize, yAxisTotalWidth);
+
+		//Shared horizontal cursors: show the voltage of each trace where the line crosses it
+		if(m_viewMode)
+		{
+			for(size_t a=0; a<nAxes; a++)
+			{
+				size_t inputIdx = axisInputs.empty() ? 0 : axisInputs[a];
+				ImVec2 axorigin(startCursor.x + csize.x + a*yAxisWidthSpaced, startCursor.y);
+				RenderYAxisCursorReadouts(
+					axorigin,
+					ImVec2(yAxisWidth, unspacedHeightPerArea),
+					inputIdx);
+			}
+		}
 	}
 	else
 		m_mouseOverButton = false;
@@ -1511,6 +1722,11 @@ void WaveformArea::RenderSpectrumPeaks(ImDrawList* list, shared_ptr<DisplayedCha
 	auto stream = channel->GetStream();
 	auto& peaks = dynamic_cast<PeakDetectionFilter*>(stream.m_channel)->GetPeaks();
 
+	//Find this channel's view transform
+	size_t traceIdx = 0;
+	while((traceIdx < m_inputs.size()) && (m_inputs[traceIdx] != channel))
+		traceIdx++;
+
 	//TODO: add a preference for peak circle color and size?
 	ImU32 circleColor = 0xffffffff;
 	ImU32 lineColor = ColorFromString("#00ff00ff");
@@ -1627,7 +1843,7 @@ void WaveformArea::RenderSpectrumPeaks(ImDrawList* list, shared_ptr<DisplayedCha
 		//Create rectangle for box around centroid
 		float padding = 2;
 		float labelXpos = m_group->XAxisUnitsToXPosition(label.m_labelXpos);
-		float labelYpos = YAxisUnitsToYPosition(label.m_labelYpos);
+		float labelYpos = YAxisUnitsToYPositionFor(traceIdx, label.m_labelYpos);
 		float xrad = textSizePixels.x/2 + padding;
 		float yrad = textSizePixels.y/2 + padding;
 		float labelLeft = labelXpos - xrad;
@@ -1641,7 +1857,7 @@ void WaveformArea::RenderSpectrumPeaks(ImDrawList* list, shared_ptr<DisplayedCha
 		lineColor &= ~(0xff << IM_COL32_A_SHIFT);
 		lineColor |= (label.m_peakAlpha << IM_COL32_A_SHIFT);
 
-		ImVec2 peak(m_group->XAxisUnitsToXPosition(label.m_peakXpos), YAxisUnitsToYPosition(label.m_peakYpos));
+		ImVec2 peak(m_group->XAxisUnitsToXPosition(label.m_peakXpos), YAxisUnitsToYPositionFor(traceIdx, label.m_peakYpos));
 
 		//Line from peak to closest point on label perimeter
 		//TODO: this doesn't account for rounding of rectangle corners
@@ -1761,7 +1977,7 @@ void WaveformArea::RenderSpectrumPeaks(ImDrawList* list, shared_ptr<DisplayedCha
 		for(size_t j=i+1; j<channel->m_peakLabels.size(); j++)
 		{
 			auto& jlabel = channel->m_peakLabels[j];
-			ImVec2 jpos(m_group->XAxisUnitsToXPosition(jlabel.m_labelXpos), YAxisUnitsToYPosition(jlabel.m_labelYpos));
+			ImVec2 jpos(m_group->XAxisUnitsToXPosition(jlabel.m_labelXpos), YAxisUnitsToYPositionFor(traceIdx, jlabel.m_labelYpos));
 			ImVec2 jsize(m_group->XAxisUnitsToPixels(jlabel.m_labelXsize), YAxisUnitsToPixels(jlabel.m_labelYsize));
 
 			if(RectIntersect(
@@ -2564,8 +2780,19 @@ void WaveformArea::RasterizeAnalogOrDigitalWaveform(
 	config.xscale = xscale;
 	if(sadata || uadata)	//analog
 	{
-		config.yscale = m_pixelsPerYAxisUnit;
-		config.yoff = stream.GetOffset() + m_viewPan;
+		if(m_viewMode)
+		{
+			//Each trace has its own view scale/pan in view mode
+			float range = (channel->m_viewRange > 0) ?
+				channel->m_viewRange : stream.GetVoltageRange();
+			config.yscale = h / range;
+			config.yoff = stream.GetOffset() + channel->m_viewPan;
+		}
+		else
+		{
+			config.yscale = m_pixelsPerYAxisUnit;
+			config.yoff = stream.GetOffset();
+		}
 		config.ybase = h * 0.5f;
 	}
 	else					//digital
@@ -3016,8 +3243,9 @@ void WaveformArea::RenderGrid(ImVec2 start, ImVec2 size, map<float, float>& grid
 /**
 	@brief Renders the Y axis scale
  */
-void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vbot, float vtop)
+void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, size_t inputIdx, bool firstColumn)
 {
+	ImGui::PushID((int)inputIdx);
 	ImGui::BeginChild("yaxis", size);
 
 	ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -3030,7 +3258,17 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 	auto font = m_parent->GetFontPref("Appearance.Graphs.y_axis_font");
 	ImGui::PushFont(font.first, font.second);
 	auto& prefs = m_parent->GetSession().GetPreferences();
-	auto textColor = prefs.GetColor("Appearance.Graphs.y_axis_text_color");
+	ImU32 textColor = prefs.GetColor("Appearance.Graphs.y_axis_text_color");
+
+	//Unit and color of the trace shown in this column
+	Unit unit = m_yAxisUnit;
+	if(inputIdx < m_inputs.size())
+	{
+		auto stream = m_inputs[inputIdx]->m_sourceStream;
+		unit = stream.GetYAxisUnits();
+		if(m_viewMode)
+			textColor = ColorFromString(stream.m_channel->m_displaycolor);
+	}
 
 	//Reserve an empty area we're going to draw into
 	ImGui::Dummy(size);
@@ -3041,46 +3279,66 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 	{
 		auto wheel = ImGui::GetIO().MouseWheel;
 		if(wheel != 0)
-			OnMouseWheelYAxis(wheel);
+		{
+			if(m_viewMode)
+				ZoomYAxis(inputIdx, wheel, ImGui::GetIO().KeyCtrl, ImGui::GetIO().MousePos.y);
+			else
+				OnMouseWheelYAxis(wheel);
+		}
 	}
 
 	if(ImGui::BeginPopupContextWindow())
 	{
 		if(ImGui::MenuItem("Autofit"))
 			AutofitVertical();
-		if(ImGui::MenuItem("Follow instrument"))
-			ResetVerticalView();
+		if(m_viewMode)
+		{
+			if(ImGui::MenuItem("Follow this trace"))
+				ResetYAxisView(inputIdx, false);
+			if(ImGui::MenuItem("Follow all traces"))
+				ResetYAxisView(inputIdx, true);
+		}
+		else
+		{
+			if(ImGui::MenuItem("Follow instrument"))
+				ResetYAxisView(inputIdx, true);
+		}
 		ImGui::EndPopup();
 	}
 
-	//Trigger level arrow(s)
-	RenderTriggerLevelArrows(origin, size);
-
-	//BER level arrows (for BERT readout)
-	RenderBERLevelArrows(origin, size);
+	//Trigger level and BER arrows live at the left edge of the first column
+	if(firstColumn)
+	{
+		RenderTriggerLevelArrows(origin, size);
+		RenderBERLevelArrows(origin, size);
+	}
 
 	//Help message
 	if( (m_dragState == DRAG_STATE_TRIGGER_LEVEL) || (m_dragState == DRAG_STATE_TRIGGER_SECONDARY_LEVEL) )
 		m_parent->AddStatusHelp("mouse_lmb_drag", "Adjust trigger level");
 	if(ImGui::IsItemHovered())
 	{
-		if(m_mouseOverTriggerArrow)
+		if(firstColumn && m_mouseOverTriggerArrow)
 			m_parent->AddStatusHelp("mouse_lmb_drag", "Adjust trigger level");
 		else
 		{
 			m_parent->AddStatusHelp("mouse_lmb_drag", "Adjust offset");
 			m_parent->AddStatusHelp("mouse_mmb", "Autofit range and offset");
 			m_parent->AddStatusHelp("mouse_wheel", "Adjust range");
+			if(m_viewMode)
+				m_parent->AddStatusHelp("key_ctrl", "Apply to all traces");
 		}
 	}
 
-	//Draw text for the Y axis labels
+	//Draw text for the Y axis labels at the grid line positions
 	float xmargin = 5;
+	float colvbot = YPositionToYAxisUnitsFor(inputIdx, ybot);
+	float colvtop = YPositionToYAxisUnitsFor(inputIdx, ytop);
 	for(auto it : gridmap)
 	{
-		float vlo = YPositionToYAxisUnits(it.second - 0.5);
-		float vhi = YPositionToYAxisUnits(it.second + 0.5);
-		auto label = m_yAxisUnit.PrettyPrintRange(vlo, vhi, vbot, vtop);
+		float vlo = YPositionToYAxisUnitsFor(inputIdx, it.second - 0.5);
+		float vhi = YPositionToYAxisUnitsFor(inputIdx, it.second + 0.5);
+		auto label = unit.PrettyPrintRange(vlo, vhi, colvbot, colvtop);
 
 		auto tsize = ImGui::CalcTextSize(label.c_str());
 		float y = it.second - tsize.y/2;
@@ -3094,6 +3352,7 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 
 	ImGui::PopFont();
 	ImGui::EndChild();
+	ImGui::PopID();
 
 	//Don't allow drag processing if our first waveform is an eye or constellation
 	auto aestream = GetFirstAnalogOrDensityStream();
@@ -3103,13 +3362,16 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 	if(aestream && (aestream.GetType() == Stream::STREAM_TYPE_CONSTELLATION))
 		canDragYAxis = false;
 
-	if(ImGui::IsItemHovered() && !m_mouseOverTriggerArrow && canDragYAxis && (m_dragState == DRAG_STATE_NONE))
+	if(ImGui::IsItemHovered() && (!firstColumn || !m_mouseOverTriggerArrow) &&
+		canDragYAxis && (m_dragState == DRAG_STATE_NONE))
 	{
 		//Start dragging
 		if(ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 		{
 			LogTrace("Start dragging Y axis\n");
 			m_dragState = DRAG_STATE_Y_AXIS;
+			m_dragYAxisIndex = (int)inputIdx;
+			m_dragYAxisAll = m_viewMode && ImGui::GetIO().KeyCtrl;
 
 			//If in the tutorial, ungate the wizard
 			auto tutorial = m_parent->GetTutorialWizard();
@@ -3123,17 +3385,16 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 
 	//A double-click on the axis follows the instrument again. Handle it after the drag start
 	//above so it does not leave us in the dragging state (OnDragUpdate would unfollow the view
-	//again on the next frame).
+	//again on the next frame). Ctrl+double-click resets every trace in view mode.
 	if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
 	{
 		m_dragState = DRAG_STATE_NONE;
-		ResetVerticalView();
+		ResetYAxisView(inputIdx, (m_viewMode) ? ImGui::GetIO().KeyCtrl : true);
 	}
 
-	//If dragging the axis, immediately push changes if the channel is capable of high-rate offset changes
-	//(filter or scope that has opted into it)
-	if(!prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only") &&
-		(m_dragState == DRAG_STATE_Y_AXIS))
+	//Legacy mode: if dragging the axis, immediately push changes if the channel is capable of
+	//high-rate offset changes (filter or scope that has opted into it)
+	if(!m_viewMode && (m_dragState == DRAG_STATE_Y_AXIS))
 	{
 		bool updated = false;
 
@@ -3161,6 +3422,44 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 }
 
 /**
+	@brief Shows the voltage of one trace where a shared horizontal cursor crosses its axis
+ */
+void WaveformArea::RenderYAxisCursorReadouts(ImVec2 origin, ImVec2 size, size_t inputIdx)
+{
+	if(m_yAxisCursorMode == Y_CURSOR_NONE)
+		return;
+	if(inputIdx >= m_inputs.size())
+		return;
+
+	auto font = m_parent->GetFontPref("Appearance.Graphs.y_axis_font");
+	ImGui::PushFont(font.first, font.second);
+
+	ImDrawList* draw_list = ImGui::GetWindowDrawList();
+	auto stream = m_inputs[inputIdx]->m_sourceStream;
+	auto color = ColorFromString(stream.m_channel->m_displaycolor);
+	auto unit = stream.GetYAxisUnits();
+	float xmargin = 5;
+	float ytop = origin.y;
+	float ybot = origin.y + size.y;
+
+	int ncursors = (m_yAxisCursorMode == Y_CURSOR_DUAL) ? 2 : 1;
+	for(int k=0; k<ncursors; k++)
+	{
+		float yline = YAxisUnitsToYPosition(m_yAxisCursorPositions[k]);
+		if((yline < ytop) || (yline > ybot))
+			continue;
+
+		float v = YPositionToYAxisUnitsFor(inputIdx, yline);
+		string label = unit.PrettyPrint(v);
+		auto tsize = ImGui::CalcTextSize(label.c_str());
+		draw_list->AddText(
+			ImVec2(origin.x + xmargin, yline - tsize.y - 1), color, label.c_str());
+	}
+
+	ImGui::PopFont();
+}
+
+/**
 	@brief Cursors and related stuff
  */
 void WaveformArea::RenderCursors(ImVec2 start, ImVec2 size)
@@ -3173,7 +3472,18 @@ void WaveformArea::RenderCursors(ImVec2 start, ImVec2 size)
 		ImU32 triggerColor = ImGui::ColorConvertFloat4ToU32(ImVec4(1, 1, 1, 1));
 		float dashSize = ImGui::GetFontSize() * 0.5;
 
+		//Use the transform of the trace the trigger is attached to, if it is displayed here
 		float y = YAxisUnitsToYPosition(m_triggerLevelDuringDrag);
+		if(m_triggerDuringDrag && (m_dragState == DRAG_STATE_TRIGGER_LEVEL))
+		{
+			auto tstream = m_triggerDuringDrag->GetInput(0);
+			size_t tidx = 0;
+			while((tidx < m_inputs.size()) && (m_inputs[tidx]->m_sourceStream != tstream))
+				tidx++;
+			if(tidx < m_inputs.size())
+				y = YAxisUnitsToYPositionFor(tidx, m_triggerLevelDuringDrag);
+		}
+
 		for(float dx = 0; (dx + dashSize) < size.x; dx += 2*dashSize)
 			draw_list->AddLine(ImVec2(start.x + dx, y), ImVec2(start.x + dx + dashSize, y), triggerColor);
 	}
@@ -3344,6 +3654,10 @@ void WaveformArea::RenderEyePatternTooltip(ImVec2 start, ImVec2 size)
  */
 void WaveformArea::CheckForScaleMismatch(ImVec2 start, ImVec2 size)
 {
+	//In view mode every trace has its own scale, so mismatched instrument ranges are expected
+	if(m_viewMode)
+		return;
+
 	//No analog streams? No mismatch possible
 	auto firstStream = GetFirstAnalogOrDensityStream();
 	if(!firstStream)
@@ -3472,10 +3786,15 @@ void WaveformArea::RenderTriggerLevelArrows(ImVec2 start, ImVec2 /*size*/)
 
 		auto color = ColorFromString(stream.m_channel->m_displaycolor);
 
+		//Find this trace's view transform (the trigger channel is normally displayed here)
+		size_t traceIdx = 0;
+		while((traceIdx < m_inputs.size()) && (m_inputs[traceIdx]->m_sourceStream != stream))
+			traceIdx++;
+
 		//Draw the arrow
 		//If currently dragging, show at mouse position rather than actual hardware trigger level
 		float level = trig->GetLevel();
-		float y = YAxisUnitsToYPosition(level);
+		float y = YAxisUnitsToYPositionFor(traceIdx, level);
 		if( (m_dragState == DRAG_STATE_TRIGGER_LEVEL) && (trig == m_triggerDuringDrag) )
 			y = mouse.y;
 		float arrowtop = y - arrowsize/2;
@@ -3507,7 +3826,7 @@ void WaveformArea::RenderTriggerLevelArrows(ImVec2 start, ImVec2 /*size*/)
 			//Draw the arrow
 			//If currently dragging, show at mouse position rather than actual hardware trigger level
 			level = sl->GetLowerBound();
-			y = YAxisUnitsToYPosition(level);
+			y = YAxisUnitsToYPositionFor(traceIdx, level);
 			if( (m_dragState == DRAG_STATE_TRIGGER_SECONDARY_LEVEL) && (trig == m_triggerDuringDrag) )
 				y = mouse.y;
 			arrowtop = y - arrowsize/2;
@@ -4615,12 +4934,13 @@ void WaveformArea::OnMouseUp()
 	{
 		case DRAG_STATE_Y_AXIS:
 			LogTrace("End dragging Y axis\n");
-			if(!m_parent->GetSession().GetPreferences().GetBool(
-				"Appearance.Graphs.vertical_zoom_view_only"))
+			if(!m_viewMode)
 			{
 				for(auto c : m_inputs)
 					c->m_sourceStream.SetOffset(m_yAxisOffset);
 			}
+			m_dragYAxisIndex = -1;
+			m_dragYAxisAll = false;
 			ClearPersistence();
 			m_parent->SetNeedRender();
 			break;
@@ -4736,18 +5056,10 @@ void WaveformArea::OnDragUpdate()
 			{
 				float dy = ImGui::GetIO().MouseDelta.y;
 
-				auto& prefs = m_parent->GetSession().GetPreferences();
-				if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
+				if(m_viewMode)
 				{
-					//Pan the view only, and only if the mouse actually moved. A simple click on
-					//the axis must not unfollow the instrument.
-					if(dy != 0)
-					{
-						float delta = PixelsToYAxisUnits(dy);
-						m_viewPan -= delta;
-						m_yAxisOffset -= delta;
-						m_viewFollowing = false;
-					}
+					//Pan the view of the trace whose axis is being dragged (or all of them)
+					PanYAxis((size_t)max(m_dragYAxisIndex, 0), dy, m_dragYAxisAll);
 				}
 				else
 				{
@@ -4860,28 +5172,7 @@ void WaveformArea::OnMouseWheelYAxis(float delta)
 
 	stream = GetFirstAnalogOrDensityStream();
 
-	auto& prefs = m_parent->GetSession().GetPreferences();
-	if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
-	{
-		//Only zoom the view; the instrument keeps its vertical range. Keep the voltage under the
-		//mouse cursor fixed so zooming feels anchored to the point being examined.
-		float oldRange = (m_viewRange > 0) ? m_viewRange : stream.GetVoltageRange();
-		float newRange = oldRange * pow(0.9, delta);
-		if(newRange < 1e-12f)
-			newRange = 1e-12f;
-
-		float oldScale = m_height / oldRange;
-		float newScale = m_height / newRange;
-		if( (oldScale > 0) && (newScale > 0) )
-		{
-			float mouseY = ImGui::GetIO().MousePos.y;
-			m_viewPan += (m_ymid - mouseY) * (1.0f / newScale - 1.0f / oldScale);
-		}
-
-		m_viewRange = newRange;
-		m_viewFollowing = false;
-	}
-	else if(delta > 0)
+	if(delta > 0)
 	{
 		auto range = stream.GetVoltageRange();
 		range *= pow(0.9, delta);
@@ -5004,46 +5295,65 @@ bool WaveformArea::IsStreamBeingDisplayed(StreamDescriptor target)
  */
 void WaveformArea::UpdateVerticalView(StreamDescriptor& first, float height)
 {
-	auto& prefs = m_parent->GetSession().GetPreferences();
-	bool viewOnly = prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only");
-
-	if(viewOnly)
-	{
-		//Don't touch the view while dragging, the dragged value is newer than the hardware value
-		if(m_viewFollowing && (m_dragState != DRAG_STATE_Y_AXIS))
-		{
-			m_viewRange = first.GetVoltageRange();
-			m_viewPan = 0;
-		}
-		if(m_viewRange <= 0)
-			m_viewRange = first.GetVoltageRange();
-
-		//The pan is common to every stream; each stream keeps its own instrument offset
-		m_yAxisOffset = first.GetOffset() + m_viewPan;
-		m_pixelsPerYAxisUnit = height / m_viewRange;
-	}
-	else
+	if(!m_viewMode)
 	{
 		//Legacy behaviour: the view follows the instrument and the wheel/drag move the
 		//instrument itself
-		m_viewFollowing = true;
 		m_viewPan = 0;
+		m_gridInput = GetGridInputIndex();
 		if(m_dragState != DRAG_STATE_Y_AXIS)
 			m_yAxisOffset = first.GetOffset();
 		m_pixelsPerYAxisUnit = height / first.GetVoltageRange();
+		m_yAxisUnit = first.GetYAxisUnits();
+		return;
 	}
 
-	m_yAxisUnit = first.GetYAxisUnits();
+	//View mode: every trace follows its own instrument range until the user touches it
+	m_gridInput = -1;
+	for(size_t i=0; i<m_inputs.size(); i++)
+	{
+		if(!IsAnalogInput(i))
+			continue;
+
+		auto c = GetDisplayedChannel(i);
+		if(!c)
+			continue;
+		auto stream = c->m_sourceStream;
+		if(c->m_viewFollowing)
+		{
+			c->m_viewRange = stream.GetVoltageRange();
+			c->m_viewPan = 0;
+		}
+		if(c->m_viewRange <= 0)
+			c->m_viewRange = stream.GetVoltageRange();
+
+		if(m_gridInput < 0)
+			m_gridInput = (int)i;
+	}
+
+	//The grid (and the global conversions) follow the first analog trace
+	if(m_gridInput >= 0)
+	{
+		auto g = GetDisplayedChannel(m_gridInput);
+		m_viewRange = g->m_viewRange;
+		m_viewPan = g->m_viewPan;
+		m_yAxisOffset = g->m_sourceStream.GetOffset() + m_viewPan;
+		m_pixelsPerYAxisUnit = height / m_viewRange;
+		m_yAxisUnit = g->m_sourceStream.GetYAxisUnits();
+	}
+	else
+	{
+		m_pixelsPerYAxisUnit = height / first.GetVoltageRange();
+		m_yAxisUnit = first.GetYAxisUnits();
+	}
 }
 
 /**
-	@brief Makes the vertical view follow the instrument's current range and offset again
+	@brief Makes every trace follow the instrument's current range and offset again
  */
 void WaveformArea::ResetVerticalView()
 {
-	m_viewFollowing = true;
-	ClearPersistence();
-	m_parent->SetNeedRender();
+	ResetYAxisView(0, true);
 }
 
 /**
@@ -5051,44 +5361,75 @@ void WaveformArea::ResetVerticalView()
  */
 void WaveformArea::AutofitVertical()
 {
-	//Find the min and max of all currently displayed analog channels
-	//TODO: do we want to not allow autoscale on instrument inputs?
-	//TODO: GPU accelerate
-	float vmax = FLT_MIN;
-	float vmin = FLT_MAX;
-	bool found = false;
-	for(auto& c : m_inputs)
+	//Extract the voltage range of one displayed channel
+	auto getRange = [](shared_ptr<DisplayedChannel>& c, float& vmin, float& vmax)
 	{
 		auto data = c->m_sourceStream.GetData();
 		if(!data)
-			continue;
+			return false;
 		data->PrepareForCpuAccess();
 		auto sdata = dynamic_cast<SparseAnalogWaveform*>(data);
 		auto udata = dynamic_cast<UniformAnalogWaveform*>(data);
 		if(!sdata && !udata)
-			continue;
+			return false;
 
-		found = true;
-		vmax = max(vmax, Filter::GetMaxVoltage(sdata, udata));
-		vmin = min(vmin, Filter::GetMinVoltage(sdata, udata));
+		vmin = Filter::GetMinVoltage(sdata, udata);
+		vmax = Filter::GetMaxVoltage(sdata, udata);
+		return true;
+	};
+
+	if(m_viewMode)
+	{
+		//Fit every trace to its own data; the instrument is not touched
+		for(size_t i=0; i<m_inputs.size(); i++)
+		{
+			if(!IsAnalogInput(i))
+				continue;
+
+			auto c = GetDisplayedChannel(i);
+			if(!c)
+				continue;
+
+			float vmin = 0;
+			float vmax = 0;
+			if(!getRange(c, vmin, vmax))
+				continue;
+
+			float range = (vmax - vmin) * 1.05f;
+			if(range < 1e-9f)
+				continue;
+
+			float off = (vmax + vmin) / 2;
+			c->m_viewRange = range;
+			c->m_viewPan = -off - c->m_sourceStream.GetOffset();
+			c->m_viewFollowing = false;
+		}
 	}
 
-	if(found)
+	else
 	{
-		auto off = (vmax + vmin) / 2;
-		auto range = (vmax - vmin) * 1.05;
-
-		auto& prefs = m_parent->GetSession().GetPreferences();
-		if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
+		//Legacy: fit every trace to the combined range and set the instrument
+		float vmax = FLT_MIN;
+		float vmin = FLT_MAX;
+		bool found = false;
+		for(size_t i=0; i<m_inputs.size(); i++)
 		{
-			//Only change what the renderer sees; leave the instrument alone. The pan is relative
-			//to the first stream's instrument offset, so shift it by the remaining error.
-			m_viewPan += -off - m_yAxisOffset;
-			m_viewRange = range;
-			m_viewFollowing = false;
+			auto c = GetDisplayedChannel(i);
+			if(!c)
+				continue;
+			float cmin = 0;
+			float cmax = 0;
+			if(!getRange(c, cmin, cmax))
+				continue;
+			found = true;
+			vmax = max(vmax, cmax);
+			vmin = min(vmin, cmin);
 		}
-		else
+
+		if(found)
 		{
+			auto off = (vmax + vmin) / 2;
+			auto range = (vmax - vmin) * 1.05;
 			for(auto& c : m_inputs)
 			{
 				c->m_sourceStream.SetOffset(-off);
