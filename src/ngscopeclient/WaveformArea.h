@@ -513,6 +513,8 @@ public:
 	StreamDescriptor GetChannelBeingDragged();
 
 	void AutofitVertical();
+	void UpdateVerticalView(StreamDescriptor& first, float height);
+	void ResetVerticalView();
 
 	/**
 		@brief Gets the WaveformGroup for this area
@@ -648,6 +650,15 @@ protected:
 
 	///@brief Cached Y axis offset
 	float m_yAxisOffset;
+
+	///@brief Vertical view range (full scale) used for rendering
+	float m_viewRange;
+
+	///@brief Vertical view offset used for rendering
+	float m_viewOffset;
+
+	///@brief True while the vertical view follows the instrument's range and offset
+	bool m_viewFollowing;
 
 	///@brief Cached midpoint of the plot
 	float m_ymid;

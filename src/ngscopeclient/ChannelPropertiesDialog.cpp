@@ -609,13 +609,72 @@ bool ChannelPropertiesDialog::DoRender()
 					m_range[i] = unit.PrettyPrint(range);
 					m_committedRange[i] = range;
 				}
-				ImGui::SetNextItemWidth(width);
-				if(UnitInputWithExplicitApply("Range", m_range[i], m_committedRange[i], unit))
-				{
-					ochan->SetVoltageRange(m_committedRange[i], i);
 
-					// Tell intrument thread that the scope state has to be updated
-					if(m_state) m_state->m_needsUpdate[index] = true;
+				//If the instrument reports a discrete range table, let the user pick from it.
+				//Everything else keeps the free-form input.
+				auto ranges = scope->GetAvailableVoltageRanges(index, i);
+				if(ranges.empty())
+				{
+					ImGui::SetNextItemWidth(width);
+					if(UnitInputWithExplicitApply("Range", m_range[i], m_committedRange[i], unit))
+					{
+						ochan->SetVoltageRange(m_committedRange[i], i);
+
+						// Tell intrument thread that the scope state has to be updated
+						if(m_state) m_state->m_needsUpdate[index] = true;
+					}
+				}
+				else
+				{
+					//Pick the entry matching the current range (or the nearest one)
+					vector<string> rangeNames;
+					vector<string> divNames;
+					int sel = 0;
+					float bestDelta = 1e30f;
+					for(size_t r = 0; r < ranges.size(); r++)
+					{
+						rangeNames.push_back(unit.PrettyPrint(ranges[r]));
+						divNames.push_back(unit.PrettyPrint(ranges[r] / 8));
+
+						float delta = fabs(ranges[r] - m_committedRange[i]);
+						if(delta < bestDelta)
+						{
+							bestDelta = delta;
+							sel = (int)r;
+						}
+					}
+
+					vector<const char*> rangeLabels;
+					vector<const char*> divLabels;
+					for(auto& s : rangeNames)
+						rangeLabels.push_back(s.c_str());
+					for(auto& s : divNames)
+						divLabels.push_back(s.c_str());
+
+					ImGui::SetNextItemWidth(width);
+					if(ImGui::Combo("Range", &sel, rangeLabels.data(), (int)rangeLabels.size()))
+					{
+						ochan->SetVoltageRange(ranges[sel], i);
+						m_committedRange[i] = ranges[sel];
+						m_range[i] = unit.PrettyPrint(ranges[sel]);
+						if(m_state) m_state->m_needsUpdate[index] = true;
+					}
+					HelpMarker(
+						"Full scale vertical range (8 divisions) the instrument can select.\n\n"
+						"Changing the waveform's vertical zoom in the graph does not change this setting "
+						"when 'Vertical zoom changes view only' is enabled.");
+
+					ImGui::SetNextItemWidth(width);
+					int divSel = sel;
+					if(ImGui::Combo("V/div", &divSel, divLabels.data(), (int)divLabels.size()))
+					{
+						float newRange = ranges[divSel] / 8;
+						ochan->SetVoltageRange(newRange, i);
+						m_committedRange[i] = newRange;
+						m_range[i] = unit.PrettyPrint(newRange);
+						if(m_state) m_state->m_needsUpdate[index] = true;
+					}
+					HelpMarker("Vertical range divided by eight (volts or amps per division).");
 				}
 
 				ImGui::PopID();

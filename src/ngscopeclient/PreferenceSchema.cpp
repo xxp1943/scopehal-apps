@@ -449,6 +449,14 @@ void PreferenceManager::InitializeDefaults()
 				Preference::Font("y_axis_font", FontDescription(FindDataFile("fonts/DejaVuSans.ttf"), 13))
 					.Label("Y axis font")
 					.Description("Font used for Y axis text"));
+			graphs.AddPreference(
+				Preference::Bool("vertical_zoom_view_only", false)
+					.Label("Vertical zoom changes view only")
+					.Description(
+						"When enabled, scrolling or dragging the Y axis only zooms/pans the waveform view.\n"
+						"It does not change the instrument's vertical range or offset; those are changed "
+						"only from the channel properties dialog.\n\n"
+						"Double-click the Y axis (or use its context menu) to follow the instrument again."));
 
 		auto& logs = appearance.AddCategory("Log Viewer");
 			logs.AddPreference(

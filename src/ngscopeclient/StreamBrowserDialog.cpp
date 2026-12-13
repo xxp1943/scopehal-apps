@@ -82,6 +82,23 @@ StreamBrowserTimebaseInfo::StreamBrowserTimebaseInfo(shared_ptr<Oscilloscope> sc
 			m_depth = i;
 	}
 
+	//Time per division / total sample time for each available sample rate at the current depth.
+	//Only meaningful for instruments that opt in via HasTimebaseTimeControls().
+	Unit timeUnit(Unit::UNIT_FS);
+	for(size_t i=0; i<m_rates.size(); i++)
+	{
+		if((m_rates[i] == 0) || (depth == 0))
+		{
+			m_timeDivNames.push_back("");
+			m_sampleTimeNames.push_back("");
+			continue;
+		}
+
+		uint64_t sampleTimeFs = (uint64_t)llround((double)depth * FS_PER_SECOND / (double)m_rates[i]);
+		m_sampleTimeNames.push_back(timeUnit.PrettyPrint(sampleTimeFs));
+		m_timeDivNames.push_back(timeUnit.PrettyPrint(sampleTimeFs / 10));
+	}
+
 	Unit hz(Unit::UNIT_HZ);
 
 	m_rbw = scope->GetResolutionBandwidth();
@@ -1509,6 +1526,47 @@ void StreamBrowserDialog::DoTimebaseSettings(shared_ptr<Oscilloscope> scope)
 		"Adjust the number of samples captured each trigger event.\n\n"
 		"Note that with some instruments, the maximum memory depth varies depending on which channels are active."
 		);
+
+	//Time axis, for instruments that can express it as depth / sample rate
+	if(scope->HasTimebaseTimeControls() && !config->m_rates.empty())
+	{
+		int tdiv = config->m_rate;
+		ImGui::SetNextItemWidth(width);
+		if(renderCombo(
+			"Time/div",
+			false,
+			ImGui::GetStyleColorVec4(ImGuiCol_FrameBg),
+			tdiv,
+			config->m_timeDivNames,
+			false,
+			0,
+			false))
+		{
+			scope->SetSampleRate(config->m_rates[tdiv]);
+			refresh = true;
+		}
+		HelpMarker(
+			"Horizontal time per division; the full acquisition window is ten divisions.\n\n"
+			"Selecting a value keeps the memory depth and picks the nearest available sample rate."
+			);
+
+		int stime = config->m_rate;
+		ImGui::SetNextItemWidth(width);
+		if(renderCombo(
+			"Sample time",
+			false,
+			ImGui::GetStyleColorVec4(ImGuiCol_FrameBg),
+			stime,
+			config->m_sampleTimeNames,
+			false,
+			0,
+			false))
+		{
+			scope->SetSampleRate(config->m_rates[stime]);
+			refresh = true;
+		}
+		HelpMarker("Total horizontal acquisition window (ten divisions).");
+	}
 
 	//Global ADC mode switch
 	if(scope->IsADCModeConfigurable() && !scope->IsADCModePerChannel())

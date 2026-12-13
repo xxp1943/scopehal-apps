@@ -361,6 +361,9 @@ WaveformArea::WaveformArea(StreamDescriptor stream, shared_ptr<WaveformGroup> gr
 	: m_width(1)
 	, m_height(1)
 	, m_yAxisOffset(0)
+	, m_viewRange(0)
+	, m_viewOffset(0)
+	, m_viewFollowing(true)
 	, m_ymid(0)
 	, m_pixelsPerYAxisUnit(1)
 	, m_yAxisUnit(stream.GetYAxisUnits())
@@ -802,14 +805,7 @@ bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 	m_height = unspacedHeightPerArea;
 	auto first = GetFirstAnalogOrDensityStream();
 	if(first)
-	{
-		//Don't touch scale if we're dragging, since the dragged value is newer than the hardware value
-		if(m_dragState != DRAG_STATE_Y_AXIS)
-			m_yAxisOffset = first.GetOffset();
-
-		m_pixelsPerYAxisUnit = unspacedHeightPerArea / first.GetVoltageRange();
-		m_yAxisUnit = first.GetYAxisUnits();
-	}
+		UpdateVerticalView(first, unspacedHeightPerArea);
 
 	//Size of the Y axis view at the right of the plot
 	float yAxisWidth = m_group->GetYAxisWidth();
@@ -915,7 +911,7 @@ bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 	//Update scale again in case we had a mouse wheel event
 	//(we need scale to be accurate for the re-render in the background thread)
 	if(first)
-		m_pixelsPerYAxisUnit = unspacedHeightPerArea / first.GetVoltageRange();
+		UpdateVerticalView(first, unspacedHeightPerArea);
 
 	if(m_inputs.empty())
 		return false;
@@ -2569,7 +2565,7 @@ void WaveformArea::RasterizeAnalogOrDigitalWaveform(
 	if(sadata || uadata)	//analog
 	{
 		config.yscale = m_pixelsPerYAxisUnit;
-		config.yoff = stream.GetOffset();
+		config.yoff = m_yAxisOffset;
 		config.ybase = h * 0.5f;
 	}
 	else					//digital
@@ -3039,6 +3035,10 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 	//Reserve an empty area we're going to draw into
 	ImGui::Dummy(size);
 
+	//Double-click the Y axis to follow the instrument's vertical settings again
+	if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+		ResetVerticalView();
+
 	//Catch mouse wheel events
 	ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
 	if(ImGui::IsItemHovered())
@@ -3052,6 +3052,8 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 	{
 		if(ImGui::MenuItem("Autofit"))
 			AutofitVertical();
+		if(ImGui::MenuItem("Follow instrument"))
+			ResetVerticalView();
 		ImGui::EndPopup();
 	}
 
@@ -4607,8 +4609,12 @@ void WaveformArea::OnMouseUp()
 	{
 		case DRAG_STATE_Y_AXIS:
 			LogTrace("End dragging Y axis\n");
-			for(auto c : m_inputs)
-				c->m_sourceStream.SetOffset(m_yAxisOffset);
+			if(!m_parent->GetSession().GetPreferences().GetBool(
+				"Appearance.Graphs.vertical_zoom_view_only"))
+			{
+				for(auto c : m_inputs)
+					c->m_sourceStream.SetOffset(m_yAxisOffset);
+			}
 			ClearPersistence();
 			m_parent->SetNeedRender();
 			break;
@@ -4725,15 +4731,27 @@ void WaveformArea::OnDragUpdate()
 				float dy = ImGui::GetIO().MouseDelta.y;
 				m_yAxisOffset -= PixelsToYAxisUnits(dy);
 
-				for(auto chan : m_inputs)
+				auto& prefs = m_parent->GetSession().GetPreferences();
+				if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
 				{
-					//Update filters and such instantly
-					auto stream = chan->m_sourceStream;
-					auto f = dynamic_cast<Filter*>(stream.m_channel);
-					if(f != nullptr)
-						stream.SetOffset(m_yAxisOffset);
+					//Pan the view only
+					m_viewOffset = m_yAxisOffset;
+					m_viewFollowing = false;
+				}
+				else
+				{
+					m_viewOffset = m_yAxisOffset;
 
-					//TODO: push to hardware at a controlled rate (after each trigger? fixed rate in Hz?)
+					for(auto chan : m_inputs)
+					{
+						//Update filters and such instantly
+						auto stream = chan->m_sourceStream;
+						auto f = dynamic_cast<Filter*>(stream.m_channel);
+						if(f != nullptr)
+							stream.SetOffset(m_yAxisOffset);
+
+						//TODO: push to hardware at a controlled rate (after each trigger? fixed rate in Hz?)
+					}
 				}
 
 				m_parent->SetNeedRender();
@@ -4831,7 +4849,19 @@ void WaveformArea::OnMouseWheelYAxis(float delta)
 
 	stream = GetFirstAnalogOrDensityStream();
 
-	if(delta > 0)
+	auto& prefs = m_parent->GetSession().GetPreferences();
+	if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
+	{
+		//Only zoom the view; the instrument keeps its vertical range
+		float range = (m_viewRange > 0) ? m_viewRange : stream.GetVoltageRange();
+		range *= pow(0.9, delta);
+		if(range < 1e-12f)
+			range = 1e-12f;
+
+		m_viewRange = range;
+		m_viewFollowing = false;
+	}
+	else if(delta > 0)
 	{
 		auto range = stream.GetVoltageRange();
 		range *= pow(0.9, delta);
@@ -4949,6 +4979,42 @@ bool WaveformArea::IsStreamBeingDisplayed(StreamDescriptor target)
 	return false;
 }
 
+/**
+	@brief Updates the cached vertical scale from the instrument or from our own view state
+ */
+void WaveformArea::UpdateVerticalView(StreamDescriptor& first, float height)
+{
+	auto& prefs = m_parent->GetSession().GetPreferences();
+	if(!prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
+		m_viewFollowing = true;
+
+	//Don't touch the view while dragging, the dragged value is newer than the hardware value
+	if(m_viewFollowing && (m_dragState != DRAG_STATE_Y_AXIS))
+	{
+		m_viewRange = first.GetVoltageRange();
+		m_viewOffset = first.GetOffset();
+	}
+	if(m_viewRange <= 0)
+		m_viewRange = first.GetVoltageRange();
+
+	m_yAxisOffset = m_viewOffset;
+	m_pixelsPerYAxisUnit = height / m_viewRange;
+	m_yAxisUnit = first.GetYAxisUnits();
+}
+
+/**
+	@brief Makes the vertical view follow the instrument's current range and offset again
+ */
+void WaveformArea::ResetVerticalView()
+{
+	m_viewFollowing = true;
+	ClearPersistence();
+	m_parent->SetNeedRender();
+}
+
+/**
+	@brief Fits the vertical view to the displayed waveforms
+ */
 void WaveformArea::AutofitVertical()
 {
 	//Find the min and max of all currently displayed analog channels
@@ -4977,13 +5043,26 @@ void WaveformArea::AutofitVertical()
 	{
 		auto off = (vmax + vmin) / 2;
 		auto range = (vmax - vmin) * 1.05;
-		for(auto& c : m_inputs)
+
+		auto& prefs = m_parent->GetSession().GetPreferences();
+		if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
 		{
-			c->m_sourceStream.SetOffset(-off);
-			c->m_sourceStream.SetVoltageRange(range);
+			//Only change what the renderer sees; leave the instrument alone
+			m_viewOffset = -off;
+			m_viewRange = range;
+			m_viewFollowing = false;
+		}
+		else
+		{
+			for(auto& c : m_inputs)
+			{
+				c->m_sourceStream.SetOffset(-off);
+				c->m_sourceStream.SetVoltageRange(range);
+			}
 		}
 	}
 
+	ClearPersistence();
 	m_parent->SetNeedRender();
 }
 

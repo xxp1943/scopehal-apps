@@ -66,6 +66,10 @@ public:
 	std::vector<std::string> m_depthNames;
 	int m_depth;
 
+	//Time axis (only shown for instruments that implement HasTimebaseTimeControls)
+	std::vector<std::string> m_timeDivNames;
+	std::vector<std::string> m_sampleTimeNames;
+
 	//Sampling mode
 	//(only valid if both RT and equivalent are available)
 	int m_samplingMode;
