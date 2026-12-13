@@ -3324,9 +3324,10 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, size_t i
 		{
 			m_parent->AddStatusHelp("mouse_lmb_drag", "Adjust offset");
 			m_parent->AddStatusHelp("mouse_mmb", "Autofit range and offset");
-			m_parent->AddStatusHelp("mouse_wheel", "Adjust range");
 			if(m_viewMode)
-				m_parent->AddStatusHelp("key_ctrl", "Apply to all traces");
+				m_parent->AddStatusHelp("mouse_wheel", "Adjust range (Ctrl: all traces)");
+			else
+				m_parent->AddStatusHelp("mouse_wheel", "Adjust range");
 		}
 	}
 
