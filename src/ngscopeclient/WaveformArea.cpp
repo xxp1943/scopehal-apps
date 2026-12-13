@@ -3035,10 +3035,6 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 	//Reserve an empty area we're going to draw into
 	ImGui::Dummy(size);
 
-	//Double-click the Y axis to follow the instrument's vertical settings again
-	if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-		ResetVerticalView();
-
 	//Catch mouse wheel events
 	ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
 	if(ImGui::IsItemHovered())
@@ -3125,9 +3121,19 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, float vb
 			AutofitVertical();
 	}
 
+	//A double-click on the axis follows the instrument again. Handle it after the drag start
+	//above so it does not leave us in the dragging state (OnDragUpdate would unfollow the view
+	//again on the next frame).
+	if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+	{
+		m_dragState = DRAG_STATE_NONE;
+		ResetVerticalView();
+	}
+
 	//If dragging the axis, immediately push changes if the channel is capable of high-rate offset changes
 	//(filter or scope that has opted into it)
-	if(m_dragState == DRAG_STATE_Y_AXIS)
+	if(!prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only") &&
+		(m_dragState == DRAG_STATE_Y_AXIS))
 	{
 		bool updated = false;
 
@@ -4733,10 +4739,15 @@ void WaveformArea::OnDragUpdate()
 				auto& prefs = m_parent->GetSession().GetPreferences();
 				if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
 				{
-					//Pan the view only
-					m_viewPan -= PixelsToYAxisUnits(dy);
-					m_yAxisOffset -= PixelsToYAxisUnits(dy);
-					m_viewFollowing = false;
+					//Pan the view only, and only if the mouse actually moved. A simple click on
+					//the axis must not unfollow the instrument.
+					if(dy != 0)
+					{
+						float delta = PixelsToYAxisUnits(dy);
+						m_viewPan -= delta;
+						m_yAxisOffset -= delta;
+						m_viewFollowing = false;
+					}
 				}
 				else
 				{
