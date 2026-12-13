@@ -654,8 +654,8 @@ protected:
 	///@brief Vertical view range (full scale) used for rendering
 	float m_viewRange;
 
-	///@brief Vertical view offset used for rendering
-	float m_viewOffset;
+	///@brief Extra vertical offset (pan) applied on top of each stream's instrument offset
+	float m_viewPan;
 
 	///@brief True while the vertical view follows the instrument's range and offset
 	bool m_viewFollowing;

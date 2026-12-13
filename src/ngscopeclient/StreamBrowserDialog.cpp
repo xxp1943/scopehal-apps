@@ -2192,15 +2192,67 @@ void StreamBrowserDialog::renderStreamNode(
 									scopeState->m_committedOffset[channelIndex][streamIndex], streamIndex);
 								scopeState->m_needsUpdate[channelIndex] = true;
 							}
-							if(renderEditablePropertyWithExplicitApply(
-								0,
-								"Vertical range",
-								scopeState->m_strRange[channelIndex][streamIndex],
-								scopeState->m_committedRange[channelIndex][streamIndex],unit))
-							{	// Update offset
-								scopechan->SetVoltageRange(
-									scopeState->m_committedRange[channelIndex][streamIndex],streamIndex);
-								scopeState->m_needsUpdate[channelIndex] = true;
+							//Discrete range table: offer the same drop-downs as the channel properties dialog.
+							//Otherwise keep the free-form input.
+							auto ranges = scope->GetAvailableVoltageRanges(channelIndex, streamIndex);
+							if(ranges.empty())
+							{
+								if(renderEditablePropertyWithExplicitApply(
+									0,
+									"Vertical range",
+									scopeState->m_strRange[channelIndex][streamIndex],
+									scopeState->m_committedRange[channelIndex][streamIndex],unit))
+								{	// Update range
+									scopechan->SetVoltageRange(
+										scopeState->m_committedRange[channelIndex][streamIndex],streamIndex);
+									scopeState->m_needsUpdate[channelIndex] = true;
+								}
+							}
+							else
+							{
+								vector<string> rangeNames;
+								vector<string> divNames;
+								int sel = 0;
+								float bestDelta = 1e30f;
+								for(size_t r=0; r<ranges.size(); r++)
+								{
+									rangeNames.push_back(unit.PrettyPrint(ranges[r]));
+									divNames.push_back(unit.PrettyPrint(ranges[r] / 8));
+
+									float delta = fabs(ranges[r] - scopeState->m_committedRange[channelIndex][streamIndex]);
+									if(delta < bestDelta)
+									{
+										bestDelta = delta;
+										sel = (int)r;
+									}
+								}
+
+								vector<const char*> rangeLabels;
+								vector<const char*> divLabels;
+								for(auto& s : rangeNames)
+									rangeLabels.push_back(s.c_str());
+								for(auto& s : divNames)
+									divLabels.push_back(s.c_str());
+
+								ImGui::SetNextItemWidth(8 * ImGui::GetFontSize());
+								if(ImGui::Combo("Vertical range", &sel, rangeLabels.data(), (int)rangeLabels.size()))
+								{
+									scopechan->SetVoltageRange(ranges[sel], streamIndex);
+									scopeState->m_committedRange[channelIndex][streamIndex] = ranges[sel];
+									scopeState->m_strRange[channelIndex][streamIndex] = unit.PrettyPrint(ranges[sel]);
+									scopeState->m_needsUpdate[channelIndex] = true;
+								}
+
+								ImGui::SetNextItemWidth(8 * ImGui::GetFontSize());
+								int divSel = sel;
+								if(ImGui::Combo("V/div", &divSel, divLabels.data(), (int)divLabels.size()))
+								{
+									float newRange = ranges[divSel] / 8;
+									scopechan->SetVoltageRange(newRange, streamIndex);
+									scopeState->m_committedRange[channelIndex][streamIndex] = newRange;
+									scopeState->m_strRange[channelIndex][streamIndex] = unit.PrettyPrint(newRange);
+									scopeState->m_needsUpdate[channelIndex] = true;
+								}
 							}
 						}
 						break;

@@ -362,7 +362,7 @@ WaveformArea::WaveformArea(StreamDescriptor stream, shared_ptr<WaveformGroup> gr
 	, m_height(1)
 	, m_yAxisOffset(0)
 	, m_viewRange(0)
-	, m_viewOffset(0)
+	, m_viewPan(0)
 	, m_viewFollowing(true)
 	, m_ymid(0)
 	, m_pixelsPerYAxisUnit(1)
@@ -2565,7 +2565,7 @@ void WaveformArea::RasterizeAnalogOrDigitalWaveform(
 	if(sadata || uadata)	//analog
 	{
 		config.yscale = m_pixelsPerYAxisUnit;
-		config.yoff = m_yAxisOffset;
+		config.yoff = stream.GetOffset() + m_viewPan;
 		config.ybase = h * 0.5f;
 	}
 	else					//digital
@@ -4729,18 +4729,18 @@ void WaveformArea::OnDragUpdate()
 		case DRAG_STATE_Y_AXIS:
 			{
 				float dy = ImGui::GetIO().MouseDelta.y;
-				m_yAxisOffset -= PixelsToYAxisUnits(dy);
 
 				auto& prefs = m_parent->GetSession().GetPreferences();
 				if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
 				{
 					//Pan the view only
-					m_viewOffset = m_yAxisOffset;
+					m_viewPan -= PixelsToYAxisUnits(dy);
+					m_yAxisOffset -= PixelsToYAxisUnits(dy);
 					m_viewFollowing = false;
 				}
 				else
 				{
-					m_viewOffset = m_yAxisOffset;
+					m_yAxisOffset -= PixelsToYAxisUnits(dy);
 
 					for(auto chan : m_inputs)
 					{
@@ -4852,13 +4852,22 @@ void WaveformArea::OnMouseWheelYAxis(float delta)
 	auto& prefs = m_parent->GetSession().GetPreferences();
 	if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
 	{
-		//Only zoom the view; the instrument keeps its vertical range
-		float range = (m_viewRange > 0) ? m_viewRange : stream.GetVoltageRange();
-		range *= pow(0.9, delta);
-		if(range < 1e-12f)
-			range = 1e-12f;
+		//Only zoom the view; the instrument keeps its vertical range. Keep the voltage under the
+		//mouse cursor fixed so zooming feels anchored to the point being examined.
+		float oldRange = (m_viewRange > 0) ? m_viewRange : stream.GetVoltageRange();
+		float newRange = oldRange * pow(0.9, delta);
+		if(newRange < 1e-12f)
+			newRange = 1e-12f;
 
-		m_viewRange = range;
+		float oldScale = m_height / oldRange;
+		float newScale = m_height / newRange;
+		if( (oldScale > 0) && (newScale > 0) )
+		{
+			float mouseY = ImGui::GetIO().MousePos.y;
+			m_viewPan += (m_ymid - mouseY) * (1.0f / newScale - 1.0f / oldScale);
+		}
+
+		m_viewRange = newRange;
 		m_viewFollowing = false;
 	}
 	else if(delta > 0)
@@ -4985,20 +4994,34 @@ bool WaveformArea::IsStreamBeingDisplayed(StreamDescriptor target)
 void WaveformArea::UpdateVerticalView(StreamDescriptor& first, float height)
 {
 	auto& prefs = m_parent->GetSession().GetPreferences();
-	if(!prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
-		m_viewFollowing = true;
+	bool viewOnly = prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only");
 
-	//Don't touch the view while dragging, the dragged value is newer than the hardware value
-	if(m_viewFollowing && (m_dragState != DRAG_STATE_Y_AXIS))
+	if(viewOnly)
 	{
-		m_viewRange = first.GetVoltageRange();
-		m_viewOffset = first.GetOffset();
-	}
-	if(m_viewRange <= 0)
-		m_viewRange = first.GetVoltageRange();
+		//Don't touch the view while dragging, the dragged value is newer than the hardware value
+		if(m_viewFollowing && (m_dragState != DRAG_STATE_Y_AXIS))
+		{
+			m_viewRange = first.GetVoltageRange();
+			m_viewPan = 0;
+		}
+		if(m_viewRange <= 0)
+			m_viewRange = first.GetVoltageRange();
 
-	m_yAxisOffset = m_viewOffset;
-	m_pixelsPerYAxisUnit = height / m_viewRange;
+		//The pan is common to every stream; each stream keeps its own instrument offset
+		m_yAxisOffset = first.GetOffset() + m_viewPan;
+		m_pixelsPerYAxisUnit = height / m_viewRange;
+	}
+	else
+	{
+		//Legacy behaviour: the view follows the instrument and the wheel/drag move the
+		//instrument itself
+		m_viewFollowing = true;
+		m_viewPan = 0;
+		if(m_dragState != DRAG_STATE_Y_AXIS)
+			m_yAxisOffset = first.GetOffset();
+		m_pixelsPerYAxisUnit = height / first.GetVoltageRange();
+	}
+
 	m_yAxisUnit = first.GetYAxisUnits();
 }
 
@@ -5047,8 +5070,9 @@ void WaveformArea::AutofitVertical()
 		auto& prefs = m_parent->GetSession().GetPreferences();
 		if(prefs.GetBool("Appearance.Graphs.vertical_zoom_view_only"))
 		{
-			//Only change what the renderer sees; leave the instrument alone
-			m_viewOffset = -off;
+			//Only change what the renderer sees; leave the instrument alone. The pan is relative
+			//to the first stream's instrument offset, so shift it by the remaining error.
+			m_viewPan += -off - m_yAxisOffset;
 			m_viewRange = range;
 			m_viewFollowing = false;
 		}
