@@ -1089,17 +1089,14 @@ bool WaveformArea::Render(int iArea, int numAreas, ImVec2 clientArea)
 		RenderYAxisCursors(pos, csize, yAxisTotalWidth);
 
 		//Shared horizontal cursors: show the voltage of each trace where the line crosses it
-		if(m_viewMode)
+		for(size_t a=0; a<nAxes; a++)
 		{
-			for(size_t a=0; a<nAxes; a++)
-			{
-				size_t inputIdx = axisInputs.empty() ? 0 : axisInputs[a];
-				ImVec2 axorigin(startCursor.x + csize.x + a*yAxisWidthSpaced, startCursor.y);
-				RenderYAxisCursorReadouts(
-					axorigin,
-					ImVec2(yAxisWidth, unspacedHeightPerArea),
-					inputIdx);
-			}
+			size_t inputIdx = axisInputs.empty() ? 0 : axisInputs[a];
+			ImVec2 axorigin(startCursor.x + csize.x + a*yAxisWidthSpaced, startCursor.y);
+			RenderYAxisCursorReadouts(
+				axorigin,
+				ImVec2(yAxisWidth, unspacedHeightPerArea),
+				inputIdx);
 		}
 	}
 	else
@@ -1154,62 +1151,69 @@ void WaveformArea::RenderYAxisCursors(ImVec2 pos, ImVec2 size, float yAxisWidth)
 
 	float ypos0 = round(YAxisUnitsToYPosition(m_yAxisCursorPositions[0]));
 	float ypos1 = round(YAxisUnitsToYPosition(m_yAxisCursorPositions[1]));
+	float plotLeft = pos.x;
+	float plotRight = pos.x + size.x;
+	float plotTop = pos.y;
+	float plotBottom = pos.y + size.y;
 
 	//Fill between if dual cursor
 	if(m_yAxisCursorMode == Y_CURSOR_DUAL)
-		list->AddRectFilled(ImVec2(pos.x, ypos0), ImVec2(pos.x + size.x + yAxisWidth, ypos1), fill_color);
+		list->AddRectFilled(ImVec2(plotLeft, ypos0), ImVec2(plotRight + yAxisWidth, ypos1), fill_color);
 
-	//First cursor
-	list->AddLine(ImVec2(pos.x, ypos0), ImVec2(pos.x + size.x + yAxisWidth, ypos0), cursor0_color, 1);
+	//Cursor lines
+	list->AddLine(ImVec2(plotLeft, ypos0), ImVec2(plotRight + yAxisWidth, ypos0), cursor0_color, 1);
+	if(m_yAxisCursorMode == Y_CURSOR_DUAL)
+		list->AddLine(ImVec2(plotLeft, ypos1), ImVec2(plotRight + yAxisWidth, ypos1), cursor1_color, 1);
 
-	//Text
-	//Anchor bottom left at the cursor
-	auto str = string("Y1: ") + m_yAxisUnit.PrettyPrint(m_yAxisCursorPositions[0]);
-	auto tsize = ImGui::CalcTextSize(str.c_str());
-	float padding = 2;
-	float wrounding = 2;
-	float textTop = ypos0 - (3*padding + tsize.y);
-	float plotRight = pos.x + size.x;
-	float textLeft = plotRight - (2*padding + tsize.x);
-	list->AddRectFilled(
-		ImVec2(textLeft, textTop - padding ),
-		ImVec2(plotRight, ypos0 - padding),
-		ImGui::GetColorU32(ImGuiCol_PopupBg),
-		wrounding);
-	list->AddText(
-		ImVec2(textLeft + padding, textTop + padding),
-		cursor0_color,
-		str.c_str());
+	//Small Y1 / Y2 markers at the left edge. The numeric values are shown on the Y axis
+	//columns instead (see RenderYAxisCursorReadouts).
+	auto drawTag = [&](const char* text, ImU32 color, float y, bool above)
+	{
+		auto ts = ImGui::CalcTextSize(text);
+		float pad = 2;
+		float x = plotLeft + 4;
+		float top = above ? (y - ts.y - 2*pad - 2) : (y + 2);
+		if(top < plotTop)
+			top = y + 2;
+		if( (top + ts.y + 2*pad) > plotBottom )
+			top = y - ts.y - 2*pad - 2;
+		list->AddRectFilled(
+			ImVec2(x, top), ImVec2(x + ts.x + 2*pad, top + ts.y + 2*pad),
+			ImGui::GetColorU32(ImGuiCol_PopupBg), 2);
+		list->AddText(ImVec2(x + pad, top + pad), color, text);
+	};
+	drawTag("Y1", cursor0_color, ypos0, true);
+	if(m_yAxisCursorMode == Y_CURSOR_DUAL)
+		drawTag("Y2", cursor1_color, ypos1, false);
+
+	//Delta Y bracket at the right edge, no numeric value
+	if(m_yAxisCursorMode == Y_CURSOR_DUAL)
+	{
+		float bx = plotRight - 5;
+		float cap = 4;
+		list->AddLine(ImVec2(bx, ypos0), ImVec2(bx, ypos1), cursor1_color, 1);
+		list->AddLine(ImVec2(bx - cap, ypos0), ImVec2(bx + cap, ypos0), cursor1_color, 1);
+		list->AddLine(ImVec2(bx - cap, ypos1), ImVec2(bx + cap, ypos1), cursor1_color, 1);
+
+		//Only label the bracket when the cursors are far enough apart
+		if((ypos1 - ypos0) > (2*ImGui::GetFontSize() + 8))
+		{
+			auto ts = ImGui::CalcTextSize("ΔY");
+			float x = bx - ts.x - 6;
+			float y = (ypos0 + ypos1) * 0.5f - ts.y * 0.5f;
+			list->AddRectFilled(
+				ImVec2(x - 2, y - 1), ImVec2(x + ts.x + 2, y + ts.y + 1),
+				ImGui::GetColorU32(ImGuiCol_PopupBg), 2);
+			list->AddText(ImVec2(x, y), cursor1_color, "ΔY");
+		}
+	}
 
 	//Interaction processing for first cursor
 	DoCursor(0, DRAG_STATE_Y_CURSOR0);
 
-	//Second cursor
+	//Interaction processing for second cursor
 	if(m_yAxisCursorMode == Y_CURSOR_DUAL)
-	{
-		list->AddLine(ImVec2(pos.x, ypos1), ImVec2(pos.x + size.x + yAxisWidth, ypos1), cursor1_color, 1);
-
-		float delta = m_yAxisCursorPositions[0] - m_yAxisCursorPositions[1];
-		str = string("Y2: ") + m_yAxisUnit.PrettyPrint(m_yAxisCursorPositions[1]) + "\n" +
-			"ΔY = " + m_yAxisUnit.PrettyPrint(delta);
-
-		//Text
-		tsize = ImGui::CalcTextSize(str.c_str());
-		textTop = ypos1 - (3*padding + tsize.y);
-		textLeft = plotRight - (2*padding + tsize.x);
-		list->AddRectFilled(
-			ImVec2(textLeft, textTop - padding ),
-			ImVec2(plotRight, ypos1 - padding),
-			ImGui::GetColorU32(ImGuiCol_PopupBg),
-			wrounding);
-		list->AddText(
-			ImVec2(textLeft + padding, textTop + padding),
-			cursor1_color,
-			str.c_str());
-
-		//Interaction processing for second cursor
 		DoCursor(1, DRAG_STATE_Y_CURSOR1);
-	}
 
 	//not dragging if we no longer have a second cursor
 	else if(m_dragState == DRAG_STATE_Y_CURSOR1)
@@ -3351,6 +3355,38 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, size_t i
 		draw_list->AddText(ImVec2(origin.x + size.x - tsize.x - xmargin, y), textColor, label.c_str());
 	}
 
+	//Mark this trace's zero voltage on its own scale
+	{
+		float zeroY = YAxisUnitsToYPositionFor(inputIdx, 0);
+		if((zeroY >= ytop) && (zeroY <= ybot))
+		{
+			float fs = ImGui::GetFontSize();
+			float h = fs * 1.15f;
+			float w = fs * 2.3f;
+			float x0 = origin.x + 2;
+			ImVec2 pts[5] =
+			{
+				ImVec2(x0, zeroY),
+				ImVec2(x0 + w*0.34f, zeroY - h*0.5f),
+				ImVec2(x0 + w, zeroY - h*0.5f),
+				ImVec2(x0 + w, zeroY + h*0.5f),
+				ImVec2(x0 + w*0.34f, zeroY + h*0.5f)
+			};
+
+			//Opaque body so it stays readable on top of the tick labels
+			draw_list->AddConvexPolyFilled(pts, 5, ImGui::GetColorU32(ImGuiCol_PopupBg));
+			draw_list->AddPolyline(pts, 5, textColor, ImDrawFlags_Closed, 1.5f);
+
+			//Ground glyph inside the tag
+			float gx = x0 + w*0.48f;
+			float gy = zeroY;
+			float stem = h*0.22f;
+			draw_list->AddLine(ImVec2(gx, gy), ImVec2(gx + w*0.24f, gy), textColor, 1.2f);
+			draw_list->AddLine(ImVec2(gx + w*0.24f, gy), ImVec2(gx + w*0.24f, gy + stem), textColor, 1.2f);
+			draw_list->AddLine(ImVec2(gx + w*0.12f, gy + stem), ImVec2(gx + w*0.36f, gy + stem), textColor, 1.2f);
+		}
+	}
+
 	ImGui::PopFont();
 	ImGui::EndChild();
 	ImGui::PopID();
@@ -3432,29 +3468,115 @@ void WaveformArea::RenderYAxisCursorReadouts(ImVec2 origin, ImVec2 size, size_t 
 	if(inputIdx >= m_inputs.size())
 		return;
 
-	auto font = m_parent->GetFontPref("Appearance.Graphs.y_axis_font");
+	auto& prefs = m_parent->GetSession().GetPreferences();
+	auto cursor0Color = prefs.GetColor("Appearance.Cursors.cursor_1_color");
+	auto cursor1Color = prefs.GetColor("Appearance.Cursors.cursor_2_color");
+	auto font = m_parent->GetFontPref("Appearance.Cursors.label_font");
 	ImGui::PushFont(font.first, font.second);
 
 	ImDrawList* draw_list = ImGui::GetWindowDrawList();
 	auto stream = m_inputs[inputIdx]->m_sourceStream;
-	auto color = ColorFromString(stream.m_channel->m_displaycolor);
 	auto unit = stream.GetYAxisUnits();
-	float xmargin = 5;
+	float x = origin.x + 3;
 	float ytop = origin.y;
 	float ybot = origin.y + size.y;
+	float pad = 2;
 
-	int ncursors = (m_yAxisCursorMode == Y_CURSOR_DUAL) ? 2 : 1;
-	for(int k=0; k<ncursors; k++)
+	float y1 = YAxisUnitsToYPosition(m_yAxisCursorPositions[0]);
+	float y2 = YAxisUnitsToYPosition(m_yAxisCursorPositions[1]);
+	bool dual = (m_yAxisCursorMode == Y_CURSOR_DUAL);
+	bool show1 = (y1 >= ytop) && (y1 <= ybot);
+	bool show2 = dual && (y2 >= ytop) && (y2 <= ybot);
+	if(!show1 && !show2)
 	{
-		float yline = YAxisUnitsToYPosition(m_yAxisCursorPositions[k]);
-		if((yline < ytop) || (yline > ybot))
-			continue;
+		ImGui::PopFont();
+		return;
+	}
 
-		float v = YPositionToYAxisUnitsFor(inputIdx, yline);
-		string label = unit.PrettyPrint(v);
-		auto tsize = ImGui::CalcTextSize(label.c_str());
-		draw_list->AddText(
-			ImVec2(origin.x + xmargin, yline - tsize.y - 1), color, label.c_str());
+	auto drawBlock = [&](float top, float w, float h, const char* text, ImU32 color)
+	{
+		draw_list->AddRectFilled(
+			ImVec2(x, top), ImVec2(x + w, top + h),
+			ImGui::GetColorU32(ImGuiCol_PopupBg), 2);
+		draw_list->AddText(ImVec2(x + pad, top + pad), color, text);
+	};
+
+	//Y1 readout sits above the first cursor line (below it if there is no room)
+	float w1 = 0;
+	float h1 = 0;
+	float top1 = 0;
+	string s1;
+	if(show1)
+	{
+		s1 = string("Y1 ") + unit.PrettyPrint(YPositionToYAxisUnitsFor(inputIdx, y1));
+		auto ts1 = ImGui::CalcTextSize(s1.c_str());
+		w1 = ts1.x + 2*pad;
+		h1 = ts1.y + 2*pad;
+		top1 = y1 - h1 - 1;
+		if(top1 < ytop)
+			top1 = y1 + 1;
+		if( (top1 + h1) > ybot )
+			top1 = ybot - h1;
+	}
+
+	//Y2 + delta readout sits below the second cursor line (above it if there is no room)
+	float top2 = 0;
+	float w2 = 0;
+	float h2 = 0;
+	string s2;
+	if(show2)
+	{
+		float v1 = YPositionToYAxisUnitsFor(inputIdx, y1);
+		float v2 = YPositionToYAxisUnitsFor(inputIdx, y2);
+		float delta = v1 - v2;
+		s2 = string("Y2 ") + unit.PrettyPrint(v2) + "\n" + string("ΔY ") + unit.PrettyPrint(delta);
+		auto ts2 = ImGui::CalcTextSize(s2.c_str());
+		w2 = ts2.x + 2*pad;
+		h2 = ts2.y + 2*pad;
+		top2 = y2 + 1;
+		if( (top2 + h2) > ybot )
+			top2 = y2 - h2 - 1;
+		if(top2 < ytop)
+			top2 = ytop;
+	}
+
+	//Avoid the two blocks covering each other when the cursors are close
+	if(show1 && show2 && (top1 < (top2 + h2)) && (top2 < (top1 + h1)))
+	{
+		float overlap = (top1 + h1 + 2) - top2;
+		if( (top2 + overlap + h2) <= ybot )
+			top2 += overlap;
+		else if( (top1 - overlap) >= ytop )
+			top1 -= overlap;
+		else
+		{
+			//Not enough room on either side: move the second block just below the first
+			top1 = ytop;
+			top2 = top1 + h1 + 2;
+			if( (top2 + h2) > ybot )
+				top2 = ybot - h2;
+		}
+	}
+
+	//Guide lines if a block had to be moved away from its cursor
+	if(show1)
+	{
+		if( (top1 + h1) < (y1 - 2) )
+			draw_list->AddLine(ImVec2(x - 2, top1 + h1), ImVec2(x - 2, y1), cursor0Color, 1);
+		else if(top1 > (y1 + 2))
+			draw_list->AddLine(ImVec2(x - 2, y1), ImVec2(x - 2, top1), cursor0Color, 1);
+
+		drawBlock(top1, w1, h1, s1.c_str(), cursor0Color);
+	}
+
+	if(show2)
+	{
+		if( (top2 + h2) < (y2 - 2) )
+			draw_list->AddLine(ImVec2(x - 2, top2 + h2), ImVec2(x - 2, y2), cursor1Color, 1);
+		else if(top2 > (y2 + 2))
+			draw_list->AddLine(ImVec2(x - 2, y2), ImVec2(x - 2, top2), cursor1Color, 1);
+
+		drawBlock(top2, w2, h2, s2.c_str(), cursor1Color);
 	}
 
 	ImGui::PopFont();
