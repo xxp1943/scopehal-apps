@@ -3976,7 +3976,7 @@ void WaveformArea::RenderTriggerLevelArrows(ImVec2 start, ImVec2 /*size*/)
 
 		//Handle dragging
 		if( (m_dragState == DRAG_STATE_TRIGGER_LEVEL) || (m_dragState == DRAG_STATE_TRIGGER_SECONDARY_LEVEL) )
-			m_triggerLevelDuringDrag = YPositionToYAxisUnits(mouse.y);
+			m_triggerLevelDuringDrag = YPositionToYAxisUnitsFor(traceIdx, mouse.y);
 	}
 }
 
