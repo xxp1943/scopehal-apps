@@ -3352,17 +3352,17 @@ void WaveformArea::RenderYAxis(ImVec2 size, map<float, float>& gridmap, size_t i
 				ImVec2(x0 + w*0.34f, zeroY + h*0.5f)
 			};
 
-			//Solid body in the trace color; the ground glyph is cut out in the axis background
-			//color so the marker can stay small without covering the tick labels.
+			//Solid body in the trace color; a cut-out "0" is drawn in the axis background color
 			draw_list->AddConvexPolyFilled(pts, 5, textColor);
 			ImU32 glyphColor = ImGui::GetColorU32(ImGuiCol_WindowBg) | IM_COL32_A_MASK;
 
-			float gx = x0 + w*0.48f;
-			float gy = zeroY;
-			float stem = h*0.24f;
-			draw_list->AddLine(ImVec2(gx, gy), ImVec2(gx + w*0.24f, gy), glyphColor, 1.1f);
-			draw_list->AddLine(ImVec2(gx + w*0.24f, gy), ImVec2(gx + w*0.24f, gy + stem), glyphColor, 1.1f);
-			draw_list->AddLine(ImVec2(gx + w*0.12f, gy + stem), ImVec2(gx + w*0.36f, gy + stem), glyphColor, 1.1f);
+			const char* zeroText = "0";
+			auto zts = ImGui::CalcTextSize(zeroText);
+			float bodyCenterX = x0 + (0.34f*w + w) * 0.5f;
+			draw_list->AddText(
+				ImVec2(bodyCenterX - zts.x*0.5f, zeroY - zts.y*0.5f),
+				glyphColor,
+				zeroText);
 		}
 	}
 
@@ -3469,6 +3469,20 @@ void WaveformArea::RenderYAxisCursorReadouts(ImVec2 origin, ImVec2 size, size_t 
 	//Opaque background so the numbers stay readable on top of the tick labels
 	ImU32 bg = ImGui::GetColorU32(ImGuiCol_WindowBg) | IM_COL32_A_MASK;
 
+	//Format a value with as many significant digits as fit in the axis column, so long
+	//values are not clipped or pushed into the neighbouring column
+	float maxTextWidth = size.x - 8;
+	auto formatValue = [&](float v)
+	{
+		for(int sf=5; sf>=3; sf--)
+		{
+			string s = unit.PrettyPrint(v, sf);
+			if(ImGui::CalcTextSize(s.c_str()).x <= maxTextWidth)
+				return s;
+		}
+		return unit.PrettyPrint(v, 3);
+	};
+
 	float y1 = YAxisUnitsToYPosition(m_yAxisCursorPositions[0]);
 	float y2 = YAxisUnitsToYPosition(m_yAxisCursorPositions[1]);
 	bool dual = (m_yAxisCursorMode == Y_CURSOR_DUAL);
@@ -3503,7 +3517,7 @@ void WaveformArea::RenderYAxisCursorReadouts(ImVec2 origin, ImVec2 size, size_t 
 		else if(top1 > (y1 + 2))
 			draw_list->AddLine(ImVec2(x - 2, y1), ImVec2(x - 2, top1), cursor0Color, 1);
 
-		drawBlock(top1, unit.PrettyPrint(v1), cursor0Color);
+		drawBlock(top1, formatValue(v1), cursor0Color);
 	}
 
 	if(show2)
@@ -3517,7 +3531,7 @@ void WaveformArea::RenderYAxisCursorReadouts(ImVec2 origin, ImVec2 size, size_t 
 		else if(top2 > (y2 + 2))
 			draw_list->AddLine(ImVec2(x - 2, y2), ImVec2(x - 2, top2), cursor1Color, 1);
 
-		string text = unit.PrettyPrint(v2) + "\n" + unit.PrettyPrint(delta);
+		string text = formatValue(v2) + "\n" + formatValue(delta);
 		drawBlock(top2, text, cursor1Color);
 	}
 
