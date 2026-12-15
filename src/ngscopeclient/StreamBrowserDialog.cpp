@@ -1974,6 +1974,59 @@ void StreamBrowserDialog::renderChannelProperties(
 	float fontSize = ImGui::GetFontSize();
 	float width = 8*fontSize;
 
+	//Measurement unit (voltage/current) if the instrument supports switching it
+	auto availableUnits = scope->GetAvailableChannelUnits(channelIndex);
+	if(availableUnits.size() > 1)
+	{
+		vector<string> unitNames;
+		int unitSel = 0;
+		auto curUnit = scopechan->GetYAxisUnits(0);
+		for(size_t u=0; u<availableUnits.size(); u++)
+		{
+			switch(availableUnits[u].GetType())
+			{
+				case Unit::UNIT_VOLTS:
+					unitNames.push_back("Voltage (V)");
+					break;
+
+				case Unit::UNIT_AMPS:
+					unitNames.push_back("Current (A)");
+					break;
+
+				default:
+					unitNames.push_back(availableUnits[u].ToString());
+					break;
+			}
+			if(availableUnits[u] == curUnit)
+				unitSel = (int)u;
+		}
+
+		ImGui::SetNextItemWidth(width);
+		if(renderCombo(
+			"Unit",
+			false,
+			ImGui::GetStyleColorVec4(ImGuiCol_FrameBg),
+			unitSel,
+			unitNames,
+			false,
+			0,
+			false))
+		{
+			scope->SetChannelUnit(channelIndex, availableUnits[unitSel]);
+			for(size_t s=0; s<scopechan->GetStreamCount(); s++)
+			{
+				auto unit = scopechan->GetYAxisUnits(s);
+				scopeState->m_strOffset[channelIndex][s] =
+					unit.PrettyPrint(scopeState->m_committedOffset[channelIndex][s]);
+				scopeState->m_strRange[channelIndex][s] =
+					unit.PrettyPrint(scopeState->m_committedRange[channelIndex][s]);
+			}
+			scopeState->m_needsUpdate[channelIndex] = true;
+			m_parent->RefreshTriggerPropertiesDialog();
+		}
+		HelpMarker("Select whether the channel measures voltage or current");
+	}
+
 	Unit counts(Unit::UNIT_COUNTS);
 	if(renderEditableProperty(
 		width,
@@ -2245,7 +2298,8 @@ void StreamBrowserDialog::renderStreamNode(
 
 								ImGui::SetNextItemWidth(8 * ImGui::GetFontSize());
 								int divSel = sel;
-								if(ImGui::Combo("V/div", &divSel, divLabels.data(), (int)divLabels.size()))
+								const char* divLabel = (unit.GetType() == Unit::UNIT_AMPS) ? "A/div" : "V/div";
+								if(ImGui::Combo(divLabel, &divSel, divLabels.data(), (int)divLabels.size()))
 								{
 									float newRange = ranges[divSel] / 8;
 									scopechan->SetVoltageRange(newRange, streamIndex);

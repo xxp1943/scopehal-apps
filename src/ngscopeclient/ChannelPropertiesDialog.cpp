@@ -74,11 +74,13 @@ ChannelPropertiesDialog::ChannelPropertiesDialog(InstrumentChannel* chan, MainWi
 	size_t nstreams = chan->GetStreamCount();
 	m_committedOffset.resize(nstreams);
 	m_offset.resize(nstreams);
+	m_units.resize(nstreams);
 	m_committedRange.resize(nstreams);
 	m_range.resize(nstreams);
 	for(size_t i = 0; i<nstreams; i++)
 	{
 		auto unit = chan->GetYAxisUnits(i);
+		m_units[i] = unit;
 
 		m_committedOffset[i] = ochan->GetOffset(i);
 		m_offset[i] = unit.PrettyPrint(m_committedOffset[i]);
@@ -396,6 +398,51 @@ bool ChannelPropertiesDialog::DoRender()
 			//Analog
 			else
 			{
+				//Measurement unit (voltage/current) if the instrument supports switching it
+				auto availableUnits = scope->GetAvailableChannelUnits(index);
+				if(availableUnits.size() > 1)
+				{
+					vector<string> unitNames;
+					int unitSel = 0;
+					auto curUnit = chan->GetYAxisUnits(0);
+					for(size_t u=0; u<availableUnits.size(); u++)
+					{
+						switch(availableUnits[u].GetType())
+						{
+							case Unit::UNIT_VOLTS:
+								unitNames.push_back("Voltage (V)");
+								break;
+
+							case Unit::UNIT_AMPS:
+								unitNames.push_back("Current (A)");
+								break;
+
+							default:
+								unitNames.push_back(availableUnits[u].ToString());
+								break;
+						}
+						if(availableUnits[u] == curUnit)
+							unitSel = (int)u;
+					}
+
+					ImGui::SetNextItemWidth(width);
+					if(Combo("Unit", unitNames, unitSel))
+					{
+						scope->SetChannelUnit(index, availableUnits[unitSel]);
+						for(size_t i = 0; i<nstreams; i++)
+						{
+							auto unit = chan->GetYAxisUnits(i);
+							if(i < m_units.size())
+								m_units[i] = unit;
+							m_offset[i] = unit.PrettyPrint(m_committedOffset[i]);
+							m_range[i] = unit.PrettyPrint(m_committedRange[i]);
+						}
+						if(m_state) m_state->m_needsUpdate[index] = true;
+						m_parent->RefreshTriggerPropertiesDialog();
+					}
+					HelpMarker("Select whether the channel measures voltage or current");
+				}
+
 				//Attenuation
 				Unit counts(Unit::UNIT_COUNTS);
 				ImGui::SetNextItemWidth(width);
@@ -554,11 +601,13 @@ bool ChannelPropertiesDialog::DoRender()
 	{
 		m_committedOffset.resize(nstreams);
 		m_offset.resize(nstreams);
+		m_units.resize(nstreams);
 		m_committedRange.resize(nstreams);
 		m_range.resize(nstreams);
 		for(size_t i = noldstreams; i<nstreams; i++)
 		{
 			auto unit = chan->GetYAxisUnits(i);
+			m_units[i] = unit;
 
 			m_committedOffset[i] = ochan->GetOffset(i);
 			m_offset[i] = unit.PrettyPrint(m_committedOffset[i]);
@@ -583,6 +632,12 @@ bool ChannelPropertiesDialog::DoRender()
 				ImGui::PushID(i);
 
 				auto unit = chan->GetYAxisUnits(i);
+				if((i < m_units.size()) && (unit != m_units[i]))
+				{
+					m_units[i] = unit;
+					m_offset[i] = unit.PrettyPrint(m_committedOffset[i]);
+					m_range[i] = unit.PrettyPrint(m_committedRange[i]);
+				}
 
 				//If no change to offset in dialog, update our input value when we change offset outside the dialog
 				auto off = ochan->GetOffset(i);
@@ -666,7 +721,8 @@ bool ChannelPropertiesDialog::DoRender()
 
 					ImGui::SetNextItemWidth(width);
 					int divSel = sel;
-					if(ImGui::Combo("V/div", &divSel, divLabels.data(), (int)divLabels.size()))
+					const char* divLabel = (unit.GetType() == Unit::UNIT_AMPS) ? "A/div" : "V/div";
+					if(ImGui::Combo(divLabel, &divSel, divLabels.data(), (int)divLabels.size()))
 					{
 						float newRange = ranges[divSel] / 8;
 						ochan->SetVoltageRange(newRange, i);

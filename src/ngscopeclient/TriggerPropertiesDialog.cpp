@@ -55,10 +55,16 @@ TriggerPropertiesPage::TriggerPropertiesPage(shared_ptr<Oscilloscope> scope)
 	if(!trig)
 		return;
 
-	Unit volts(Unit::UNIT_VOLTS);
+	Unit levelUnit(Unit::UNIT_VOLTS);
+	if(trig->GetInputCount() > 0)
+	{
+		auto din = trig->GetInput(0);
+		if(din.m_channel)
+			levelUnit = din.GetYAxisUnits();
+	}
 
 	m_committedLevel = trig->GetLevel();
-	m_triggerLevel = volts.PrettyPrint(m_committedLevel);
+	m_triggerLevel = levelUnit.PrettyPrint(m_committedLevel);
 
 	Unit fs(Unit::UNIT_FS);
 	m_committedTriggerOffset = scope->GetTriggerOffset();
@@ -98,6 +104,7 @@ void TriggerPropertiesPage::Render(bool graphEditorMode)
 
 	//Show inputs (if we have any)
 	bool updated = false;
+	bool inputChanged = false;
 	if(trig->GetInputCount() != 0)
 	{
 		if(StartSection("Position", graphEditorMode))
@@ -157,6 +164,7 @@ void TriggerPropertiesPage::Render(bool graphEditorMode)
 				if(Dialog::Combo(trig->GetInputName(i), names, sel))
 				{
 					trig->SetInput(i, matchingInputs[sel]);
+					inputChanged = true;
 					updated = true;
 				}
 				Dialog::HelpMarker(
@@ -238,6 +246,10 @@ void TriggerPropertiesPage::Render(bool graphEditorMode)
 
 	if(updated)
 		m_scope->PushTrigger();
+
+	//The trigger level unit follows the source channel, so discard cached text after an input change
+	if(inputChanged)
+		m_paramTempValues.clear();
 }
 
 /**

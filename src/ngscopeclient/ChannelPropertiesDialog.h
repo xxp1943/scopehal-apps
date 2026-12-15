@@ -57,6 +57,7 @@ protected:
 
 	std::vector<std::string> m_offset;
 	std::vector<float> m_committedOffset;
+	std::vector<Unit> m_units;
 
 	std::vector<std::string> m_range;
 	std::vector<float> m_committedRange;
