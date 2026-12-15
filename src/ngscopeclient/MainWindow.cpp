@@ -1186,6 +1186,7 @@ void MainWindow::ToolbarButtons()
 		m_session.FlushConfigCache();
 		if(m_streamBrowser)
 			m_streamBrowser->FlushConfigCache();
+		RefreshTriggerPropertiesDialog();
 		ClearPersistence();
 	}
 	Dialog::Tooltip(
