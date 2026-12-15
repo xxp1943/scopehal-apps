@@ -57,6 +57,40 @@ void HammingWindow(const float* data, size_t len, float* out);
 void CosineSumWindow(const float* data, size_t len, float* out, float alpha0);
 void BlackmanHarrisWindow(const float* data, size_t len, float* out);
 
+TEST_CASE("Filter_FFT_EmptyInput")
+{
+	auto filter = dynamic_cast<FFTFilter*>(Filter::CreateFilter("FFT", "#ffffff"));
+	REQUIRE(filter != nullptr);
+
+	FilterReferencer ref(filter);
+
+	//Create a queue and command buffer
+	shared_ptr<QueueHandle> queue(g_vkQueueManager->GetQueueFromPool(
+		QueueManager::QUEUE_POOL_FILTER,
+		"Filter_FFT_EmptyInput.queue"));
+	vk::CommandPoolCreateInfo poolInfo(
+		vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+		queue->GetQueue()->m_family );
+	vk::raii::CommandPool pool(*g_vkComputeDevice, poolInfo);
+
+	vk::CommandBufferAllocateInfo bufinfo(*pool, vk::CommandBufferLevel::ePrimary, 1);
+	vk::raii::CommandBuffer cmdbuf(std::move(vk::raii::CommandBuffers(*g_vkComputeDevice, bufinfo).front()));
+
+	//An empty input waveform must be rejected cleanly rather than crashing on an uninitialized FFT plan
+	UniformAnalogWaveform ua;
+	ua.m_timescale = 10000;
+	ua.m_triggerPhase = 0;
+	g_scope->GetOscilloscopeChannel(0)->SetData(&ua, 0);
+	filter->SetInput("din", g_scope->GetOscilloscopeChannel(0));
+
+	filter->Refresh(cmdbuf, queue);
+
+	REQUIRE(filter->GetData(0) == nullptr);
+	REQUIRE(filter->test_GetNumPoints() == 0);
+
+	g_scope->GetOscilloscopeChannel(0)->Detach(0);
+}
+
 TEST_CASE("Filter_FFT")
 {
 	auto filter = dynamic_cast<FFTFilter*>(Filter::CreateFilter("FFT", "#ffffff"));

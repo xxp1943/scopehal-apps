@@ -456,23 +456,28 @@ bool Session::LoadWaveformData(int version, const string& dataDir)
 	LogTrace("Filter waveform loading took %.3f ms\n", dt * 1000);
 
 	//Load data for each scope
-	for(auto it : m_oscilloscopes)
+	//Block the filter graph while the channels temporarily hold empty waveforms waiting for their sample data
 	{
-		auto scope = it.first;
-		int id = m_idtable[(Instrument*)scope.get()];
+		lock_guard<shared_mutex> lock(m_waveformDataMutex);
 
-		char tmp[512] = {0};
-		snprintf(tmp, sizeof(tmp), "%s/scope_%d_metadata.yml", dataDir.c_str(), id);
-		auto docs = YAML::LoadAllFromFile(tmp);
-
-		//Nothing there? No waveforms at all, skip loading
-		if(docs.empty())
-			return true;
-
-		if(!LoadWaveformDataForScope(version, docs[0], scope, dataDir))
+		for(auto it : m_oscilloscopes)
 		{
-			LogTrace("Waveform data loading failed\n");
-			return false;
+			auto scope = it.first;
+			int id = m_idtable[(Instrument*)scope.get()];
+
+			char tmp[512] = {0};
+			snprintf(tmp, sizeof(tmp), "%s/scope_%d_metadata.yml", dataDir.c_str(), id);
+			auto docs = YAML::LoadAllFromFile(tmp);
+
+			//Nothing there? No waveforms at all, skip loading
+			if(docs.empty())
+				return true;
+
+			if(!LoadWaveformDataForScope(version, docs[0], scope, dataDir))
+			{
+				LogTrace("Waveform data loading failed\n");
+				return false;
+			}
 		}
 	}
 

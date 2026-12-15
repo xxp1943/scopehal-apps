@@ -47,6 +47,93 @@ using namespace std;
 
 float ReferenceImplementation(UniformAnalogWaveform* wfm, SparseAnalogWaveform& cycles);
 
+TEST_CASE("Measurement_trigger_phase")
+{
+	//Create a queue and command buffer
+	shared_ptr<QueueHandle> queue(g_vkQueueManager->GetQueueFromPool(
+		QueueManager::QUEUE_POOL_FILTER,
+		"Measurement_trigger_phase.queue"));
+	vk::CommandPoolCreateInfo poolInfo(
+		vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+		queue->GetQueue()->m_family );
+	vk::raii::CommandPool pool(*g_vkComputeDevice, poolInfo);
+
+	vk::CommandBufferAllocateInfo bufinfo(*pool, vk::CommandBufferLevel::ePrimary, 1);
+	vk::raii::CommandBuffer cmdbuf(std::move(vk::raii::CommandBuffers(*g_vkComputeDevice, bufinfo).front()));
+
+	const size_t depth = 4096;
+	const int64_t timescale = 100000;
+	const int64_t triggerPhase = -100 * timescale;
+
+	auto makeWaveform = [&]() -> UniformAnalogWaveform*
+	{
+		auto* wfm = new UniformAnalogWaveform;
+		wfm->m_timescale = timescale;
+		wfm->m_triggerPhase = triggerPhase;
+		wfm->Resize(depth);
+		wfm->PrepareForCpuAccess();
+		float* p = wfm->m_samples.GetCpuPointer();
+		for(size_t i=0; i<depth; i++)
+			p[i] = sinf(2.0f * (float)M_PI * 32.0f * (float)i / (float)depth);
+		wfm->MarkSamplesModifiedFromCpu();
+		return wfm;
+	};
+
+	auto runAndCopy = [&](Filter* filter, UniformAnalogWaveform* wfm)
+	{
+		g_scope->GetOscilloscopeChannel(0)->SetData(wfm, 0);
+		filter->SetInput("din", g_scope->GetOscilloscopeChannel(0));
+		Filter::ClearAnalysisCache();
+		filter->Refresh(cmdbuf, queue);
+
+		auto* out = dynamic_cast<SparseAnalogWaveform*>(filter->GetData(0));
+		REQUIRE(out != nullptr);
+		out->PrepareForCpuAccess();
+		vector<int64_t> offsets;
+		for(size_t i=0; i<out->size(); i++)
+			offsets.push_back(out->m_offsets[i]);
+		return offsets;
+	};
+
+	auto verifyFilter = [&](const string& protocol, bool cycleArea)
+	{
+		auto* filter = Filter::CreateFilter(protocol, "#ffffff");
+		REQUIRE(filter != nullptr);
+		FilterReferencer ref(filter);
+		if(cycleArea)
+			filter->GetParameter("Measurement Type").SetIntVal((int)AreaMeasurement::CYCLE_AREA);
+
+		auto zeroPhase = makeWaveform();
+		zeroPhase->m_triggerPhase = 0;
+		auto zeroOffsets = runAndCopy(filter, zeroPhase);
+
+		auto negativePhase = makeWaveform();
+		auto negativeOffset = runAndCopy(filter, negativePhase);
+
+		REQUIRE(zeroOffsets.size() > 1);
+		REQUIRE(negativeOffset.size() == zeroOffsets.size());
+		for(size_t i=0; i<zeroOffsets.size(); i++)
+			REQUIRE(negativeOffset[i] == zeroOffsets[i]);
+
+		g_scope->GetOscilloscopeChannel(0)->SetData(nullptr, 0);
+	};
+
+	SECTION("RMS")
+	{
+		verifyFilter("RMS", false);
+	}
+
+	SECTION("AC RMS")
+	{
+		verifyFilter("AC RMS", false);
+	}
+
+	SECTION("Area Under Curve")
+	{
+		verifyFilter("Area Under Curve", true);
+	}
+}
+
 TEST_CASE("Filter_ACRMS")
 {
 	auto filter = dynamic_cast<ACRMSMeasurement*>(Filter::CreateFilter("AC RMS", "#ffffff"));
